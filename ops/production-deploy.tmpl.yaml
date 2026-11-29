@@ -88,6 +88,14 @@ extraVolumeMounts: &volMounts
   - name: uploads
     mountPath: /app/samvera/hyrax-webapp/storage/files
     subPath: storage-files
+  - name: tmp
+    mountPath: /tmp
+
+# Capped so runaway temp files evict this web pod instead of filling the node's disk.
+extraVolumes:
+  - name: tmp
+    emptyDir:
+      sizeLimit: 20Gi
 
 ingress:
   enabled: true
@@ -306,6 +314,9 @@ worker:
   autoscaling:
     enabled: false
   extraVolumeMounts: *volMounts
+  extraVolumes:
+    - name: tmp
+      emptyDir: {}
   extraEnvVars: *envVars
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
@@ -604,6 +615,8 @@ extraDeploy:
             - name: uploads
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
+            - name: tmp
+              emptyDir: {}
   - apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
     metadata:
