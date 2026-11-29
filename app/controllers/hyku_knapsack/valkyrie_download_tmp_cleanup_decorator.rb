@@ -16,8 +16,8 @@ module HykuKnapsack
       file = @valkyrie_stream_file
       return unless file && File.dirname(path.to_s) == Dir.tmpdir && path.to_s == file.disk_path.to_s
 
-      # Puma runs these after the body is written, or the client disconnects; StreamFile#close deletes its copy.
-      (request.env['rack.after_reply'] ||= []) << -> { file.close }
+      # Rack servers close the body once it's sent or the client disconnects; StreamFile#close deletes its copy.
+      response.body = Rack::BodyProxy.new(response.stream) { file.close }
     end
   end
 end

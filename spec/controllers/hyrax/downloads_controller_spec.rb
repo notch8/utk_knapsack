@@ -163,16 +163,17 @@ RSpec.describe Hyrax::DownloadsController, type: :controller do
     context 'when the file is streamed from storage' do
       let(:stream_file) { Valkyrie::StorageAdapter::StreamFile.new(id: 'shrine://fs/abc', io: File.open(fixture, 'rb')) }
 
-      it 'deletes the tmpdir copy once the reply is sent' do
+      it 'deletes the tmpdir copy when the server closes the body' do
         file_set
         allow(Valkyrie::StorageAdapter).to receive(:find_by).and_return(stream_file)
         get :show, params: { id: file_set.id.to_s }
         copy = stream_file.disk_path.to_s
 
         expect(response).to be_successful
+        expect(response.stream.to_path).to eq copy
         expect(File).to exist(copy)
 
-        request.env['rack.after_reply'].each(&:call)
+        response.stream.close
         expect(File).not_to exist(copy)
       end
     end
@@ -183,7 +184,7 @@ RSpec.describe Hyrax::DownloadsController, type: :controller do
         get :show, params: { id: file_set.id.to_s }
 
         expect(response).to be_successful
-        Array(request.env['rack.after_reply']).each(&:call)
+        response.stream.close if response.stream.respond_to?(:close)
         expect(File).to exist(stored)
       end
     end
