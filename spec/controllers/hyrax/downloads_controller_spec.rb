@@ -170,7 +170,7 @@ RSpec.describe Hyrax::DownloadsController, type: :controller do
         copy = stream_file.disk_path.to_s
 
         expect(response).to be_successful
-        expect(response.stream.to_path).to eq copy
+        expect(response.stream.to_path.to_s).to eq copy
         expect(File).to exist(copy)
 
         response.stream.close
