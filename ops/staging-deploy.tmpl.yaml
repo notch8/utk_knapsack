@@ -88,6 +88,14 @@ extraVolumeMounts: &volMounts
   - name: uploads
     mountPath: /app/samvera/hyrax-webapp/storage/files
     subPath: storage-files
+  - name: tmp
+    mountPath: /tmp
+
+# Capped so runaway temp files evict this web pod instead of filling the node's disk.
+extraVolumes:
+  - name: tmp
+    emptyDir:
+      sizeLimit: 20Gi
 
 ingress:
   enabled: true
@@ -281,6 +289,9 @@ worker:
   autoscaling:
     enabled: false
   extraVolumeMounts: *volMounts
+  extraVolumes:
+    - name: tmp
+      emptyDir: {}
   extraEnvVars: *envVars
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
@@ -358,6 +369,8 @@ extraDeploy:
                   periodSeconds: 300
       triggers:
         - type: postgresql
+          # Cache the count for pollingInterval; uncached, the HPA re-runs the query every ~15s.
+          useCachedMetrics: true
           metadata:
             host: postgres-18-pooler.postgres.svc.cluster.local
             port: "5432"
@@ -419,7 +432,6 @@ extraDeploy:
         name: '{{ include "hyrax.fullname" . }}'
       minReplicaCount: 2
       maxReplicaCount: 4
-      pollingInterval: 15
       fallback:
         failureThreshold: 3
         replicas: 3
@@ -552,6 +564,8 @@ extraDeploy:
             - name: uploads
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
+            - name: tmp
+              emptyDir: {}
   - apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
     metadata:
@@ -668,6 +682,10 @@ externalSolrPassword: $SOLR_ADMIN_PASSWORD
 
 nginx:
   enabled: true
+  # nginx.upstream comes from the notch8/hyrax overlay in bin/helm_deploy (samvera/hyrax#7771).
+  upstream:
+    leastConn: true
+    resolver: kube-dns.kube-system.svc.cluster.local valid=10s
   service:
     type: ClusterIP
   image:
