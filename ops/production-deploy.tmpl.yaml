@@ -456,7 +456,7 @@ extraDeploy:
               AND queue_name = 'auxiliary'
           authenticationRef:
             name: '{{ include "hyrax.fullname" . }}-good-job-db'
-  # Scales on Puma thread saturation (leading) or any backlog (already queueing); KEDA takes the larger.
+  # Scales on Puma thread saturation (leading) or sustained backlog (1m average, 5 per pod); KEDA takes the larger.
   - apiVersion: keda.sh/v1alpha1
     kind: ScaledObject
     metadata:
@@ -464,7 +464,7 @@ extraDeploy:
     spec:
       scaleTargetRef:
         name: '{{ include "hyrax.fullname" . }}'
-      minReplicaCount: 2
+      minReplicaCount: 3
       maxReplicaCount: 10
       fallback:
         failureThreshold: 3
@@ -493,9 +493,10 @@ extraDeploy:
           metricType: AverageValue
           metadata:
             serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
-            threshold: "1"
+            # Averaged over 1m at 5 per pod, so a backlog that clears in seconds doesn't add pods.
+            threshold: "5"
             query: >-
-              sum(puma_backlog{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"})
+              sum(avg_over_time(puma_backlog{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"}[1m]))
   - apiVersion: monitoring.coreos.com/v1
     kind: PodMonitor
     metadata:
