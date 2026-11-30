@@ -31,6 +31,36 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
   end
 
+  context 'when a JP2 is much larger than the thumbnail' do
+    let(:thumbnail) { { label: :thumbnail, format: 'jpg', size: '50x40>', layer: 0 } }
+
+    before { allow(Open3).to receive(:capture2e).and_call_original }
+
+    it 'decodes a reduced resolution level instead of the full image' do
+      width, height = thumbnail_dimensions_for(jp2)
+
+      expect(Open3).to have_received(:capture2e).with('opj_decompress', '-i', jp2, '-o', kind_of(String), '-r', '2')
+      expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
+    end
+
+    it 'falls back to a full decode when opj_decompress fails' do
+      allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(['', instance_double(Process::Status, success?: false)])
+
+      width, height = thumbnail_dimensions_for(jp2)
+
+      expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
+    end
+  end
+
+  it 'decodes a JP2 too small to reduce in full' do
+    allow(Open3).to receive(:capture2e).and_call_original
+    small = HykuKnapsack::Engine.root.join('spec', 'fixtures', 'images', 'page.jp2').to_s
+
+    thumbnail_dimensions_for(small)
+
+    expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
+  end
+
   it 'makes a TIFF thumbnail at the configured size when garbage collection runs mid-conversion' do
     Dir.mktmpdir do |dir|
       tiff = File.join(dir, 'image.tif')
