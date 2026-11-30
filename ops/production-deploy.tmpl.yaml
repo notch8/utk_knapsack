@@ -719,6 +719,10 @@ externalSolrPassword: $SOLR_ADMIN_PASSWORD
 
 nginx:
   enabled: true
+  # nginx.upstream comes from the notch8/hyrax overlay in bin/helm_deploy (samvera/hyrax#7771).
+  upstream:
+    leastConn: true
+    resolver: kube-dns.kube-system.svc.cluster.local valid=10s
   service:
     type: ClusterIP
   image:
