@@ -466,7 +466,6 @@ extraDeploy:
         name: '{{ include "hyrax.fullname" . }}'
       minReplicaCount: 2
       maxReplicaCount: 10
-      pollingInterval: 15
       fallback:
         failureThreshold: 3
         replicas: 4
