@@ -358,6 +358,8 @@ extraDeploy:
                   periodSeconds: 300
       triggers:
         - type: postgresql
+          # Cache the count for pollingInterval; uncached, the HPA re-runs the query every ~15s.
+          useCachedMetrics: true
           metadata:
             host: postgres-18-pooler.postgres.svc.cluster.local
             port: "5432"
@@ -419,7 +421,6 @@ extraDeploy:
         name: '{{ include "hyrax.fullname" . }}'
       minReplicaCount: 2
       maxReplicaCount: 4
-      pollingInterval: 15
       fallback:
         failureThreshold: 3
         replicas: 3
