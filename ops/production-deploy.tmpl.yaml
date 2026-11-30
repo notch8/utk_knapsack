@@ -8,7 +8,7 @@ resources:
     cpu: "1250m"
   requests:
     memory: "2Gi"
-    cpu: "250m"
+    cpu: "1000m"
 
 # Chart default path "/" does a full Solr+DB-backed page render - too slow/heavy for a health check. /healthz (okcomputer, mounted by Hyrax's own config/initializers/1_healthz.rb) is cheap and dependency-free. Same config as utk-hyku production.
 startupProbe:
@@ -343,7 +343,7 @@ podSecurityContext:
   fsGroupChangePolicy: "OnRootMismatch"
 
 # Chart 4.1.0 has v2 HPAs for web and worker; FITS has none, so its HPA is in extraDeploy below.
-# Utilization is % of the CPU request (web 250m, worker 1250m): web 200% = 500m avg, worker 100% = 1250m avg.
+# Web requests 1000m: single-process Puma (GVL) tops out near one core, so a lower request packs web pods onto busy nodes.
 # The worker request tracks busy use (~1.2 cores/pod during imports, ~3Gi memory; a 7d p95 averages in idle) so
 # the scheduler spreads workers and cluster-autoscaler adds nodes; a lower request packs them onto the web nodes unnoticed.
 # The chart still hardcodes `replicas:` on the fits Deployment, so each deploy resets it to 1
@@ -457,7 +457,7 @@ extraDeploy:
       scaleTargetRef:
         name: '{{ include "hyrax.fullname" . }}'
       minReplicaCount: 2
-      maxReplicaCount: 6
+      maxReplicaCount: 10
       pollingInterval: 15
       fallback:
         failureThreshold: 3
