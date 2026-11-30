@@ -605,6 +605,10 @@ postgresql:
   pool: 10
 redis:
   master:
+    # Keeps cluster-autoscaler scale-downs from evicting Redis; the lasting fix is notch8/notch8-ops#864.
+    # Not pinned to the Solr node: this Redis volume is in us-east-2a, and utk-staging's Solr node is only in us-east-2c.
+    podAnnotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     resources:
       limits:
         memory: "512Mi"
