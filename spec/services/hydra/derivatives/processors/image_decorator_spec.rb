@@ -36,18 +36,30 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
 
     before { allow(Open3).to receive(:capture2e).and_call_original }
 
-    it 'decodes a reduced resolution level instead of the full image' do
+    it 'decodes a reduced resolution level under the decoder limits' do
       width, height = thumbnail_dimensions_for(jp2)
 
-      expect(Open3).to have_received(:capture2e).with('opj_decompress', '-i', jp2, '-o', kind_of(String), '-r', '2')
+      expect(Open3).to have_received(:capture2e)
+        .with('opj_decompress', '-i', jp2, '-o', kind_of(String), '-r', '2', **described_class::JP2_DECODER_LIMITS)
       expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
     end
 
-    it 'falls back to a full decode when opj_decompress fails' do
-      allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(['', instance_double(Process::Status, success?: false)])
+    it 'raises instead of decoding the full image when opj_decompress fails' do
+      status = instance_double(Process::Status, success?: false, to_s: 'pid 1 exit 1')
+      allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(["[ERROR] bad codestream\n", status])
+      allow(MiniMagick::Image).to receive(:open).and_call_original
+
+      expect { thumbnail_dimensions_for(jp2) }.to raise_error(described_class::Jp2DecodeError, /bad codestream/)
+      expect(MiniMagick::Image).not_to have_received(:open).with(jp2)
+    end
+
+    it 'decodes the full image when the JP2 header has no usable size' do
+      dump = "x0=0, y0=0\nx1=0, y1=0\nnumresolutions=4\n"
+      allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
 
       width, height = thumbnail_dimensions_for(jp2)
 
+      expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
       expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
     end
   end

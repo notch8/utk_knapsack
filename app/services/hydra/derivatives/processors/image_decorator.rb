@@ -3,24 +3,28 @@
 require 'open3'
 
 # OVERRIDE Hydra::Derivatives 4.1.0 Hydra::Derivatives::Processors::Image#selected_layers, #load_image_transformer: keep the source image alive mid-conversion; open JP2s at a reduced resolution.
-#   Keep: not fixed upstream.
+#   Remove once samvera/hydra-derivatives#268 and samvera/hydra-derivatives#270 are released.
 module Hydra
   module Derivatives
     module Processors
       module ImageDecorator
+        class Jp2DecodeError < StandardError; end
+
         JP2_SIGNATURES = ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
+        JP2_DECODER_LIMITS = { rlimit_as: 2 * 1024**3, rlimit_cpu: 60 }.freeze
 
         protected
 
-        # A full-size decode of a 4000x6000 JP2 took ~48s and ~1GiB for a 200x150 thumbnail; a reduced level takes ~0.2s.
+        # A full-size decode of a 6000x4470 JP2 took ~62s and ~1.1GiB for a thumbnail; a reduced level takes ~0.7s.
         def load_image_transformer
           level = jp2_reduction_level
           return super unless level&.positive?
 
           Dir.mktmpdir do |dir|
             reduced = File.join(dir, 'reduced.tif')
-            _output, status = Open3.capture2e('opj_decompress', '-i', source_path, '-o', reduced, '-r', level.to_s)
-            return super unless status.success?
+            output, status = Open3.capture2e('opj_decompress', '-i', source_path, '-o', reduced, '-r', level.to_s, **JP2_DECODER_LIMITS)
+            # ImageMagick decodes JP2s with OpenJPEG too, without these limits, so don't fall back to it.
+            raise Jp2DecodeError, "opj_decompress failed (#{status}): #{output.lines.last(5).join}" unless status.success?
 
             MiniMagick::Image.open(reduced)
           end
@@ -48,22 +52,23 @@ module Hydra
         end
 
         def jp2_source?
-          header = File.binread(source_path, 12)
-          header.present? && JP2_SIGNATURES.any? { |signature| header.start_with?(signature) }
-        rescue SystemCallError
-          false
+          header = File.binread(source_path, 12).to_s
+          JP2_SIGNATURES.any? { |signature| header.start_with?(signature) }
         end
 
+        # Nil when the header is unusable; the full image is decoded as before.
         def jp2_geometry
-          output, status = Open3.capture2e('opj_dump', '-i', source_path)
+          output, status = Open3.capture2e('opj_dump', '-i', source_path, **JP2_DECODER_LIMITS)
           return unless status.success?
 
           origin = output.match(/x0=(\d+), y0=(\d+)/)
           extent = output.match(/x1=(\d+), y1=(\d+)/)
-          resolutions = output[/numresolutions=(\d+)/, 1]
-          return unless origin && extent && resolutions
+          resolutions = output[/numresolutions=(\d+)/, 1].to_i
+          return unless origin && extent
 
-          [extent[1].to_i - origin[1].to_i, extent[2].to_i - origin[2].to_i, resolutions.to_i]
+          width = extent[1].to_i - origin[1].to_i
+          height = extent[2].to_i - origin[2].to_i
+          [width, height, resolutions] if width.positive? && height.positive? && resolutions.positive?
         end
       end
     end
