@@ -661,6 +661,22 @@ extraDeploy:
         matchLabels:
           app.kubernetes.io/name: hyrax-worker
           app.kubernetes.io/instance: '{{ .Release.Name }}'
+  # The new release's DB credentials for the db-setup Job; a pre-upgrade hook still sees the previous release's Secret.
+  - |-
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: {{ include "hyrax.fullname" . }}-db-setup
+      labels:
+        {{- include "hyrax.labels" . | nindent 4 }}
+      annotations:
+        helm.sh/hook: post-install,pre-upgrade
+        helm.sh/hook-weight: "-1"
+        helm.sh/hook-delete-policy: before-hook-creation
+    type: Opaque
+    data:
+      DB_PASSWORD: {{ include "hyrax.postgresql.password" . | b64enc }}
+      DATABASE_URL: {{ include "hyrax.postgresql.url" . | b64enc }}
   # Migrations, seeds and the Solr configset run once per deploy, before the new pods roll out.
   # post-install, not pre-install: the env ConfigMap and Secret don't exist yet during a first install's pre-install hooks.
   - |-
@@ -697,6 +713,8 @@ extraDeploy:
                     name: {{ include "hyrax.fullname" . }}-env
                 - secretRef:
                     name: {{ include "hyrax.fullname" . }}
+                - secretRef:
+                    name: {{ include "hyrax.fullname" . }}-db-setup
               env:
                 {{- toYaml .Values.extraEnvVars | nindent 12 }}
               # db-migrate-seed.sh reads schema_migrations before db:create, so an empty database needs the table first.
