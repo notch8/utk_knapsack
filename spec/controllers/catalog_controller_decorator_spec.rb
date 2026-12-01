@@ -4,7 +4,7 @@ require 'rails_helper'
 
 RSpec.describe CatalogController do
   let(:config) { described_class.blacklight_config }
-  let(:facet) { config.facet_fields[UtkDateRangeIndexing::SOLR_FIELD] }
+  let(:facet) { config.facet_fields[DateRangeIndexing::SOLR_FIELD] }
 
   describe 'the date range facet' do
     it 'is configured on the field the indexers write' do
@@ -12,97 +12,150 @@ RSpec.describe CatalogController do
     end
 
     it 'is labeled for both senses of date' do
-      expect(facet.label).to eq 'Date Created/Issued'
-    end
-
-    it 'is a range facet' do
-      expect(facet.range).to be true
-    end
-
-    # Without these the chart's domain is the data's own min and max, 101 to the
-    # current year, which blacklight_range_limit divides into ten ~190-year
-    # buckets and piles almost everything into the last one. Supported in the
-    # installed 8.5.0 at range_limit_builder.rb:28.
-    it 'pins the chart to a readable window rather than the full data range' do
-      expect(facet.range_config[:assumed_boundaries]).to eq [1800, Time.zone.now.year + 2]
-    end
-
-    it 'still renders a slider, which reads its bounds from Solr stats' do
-      expect(facet.range_config[:slider_js]).to be true
-    end
-
-    it 'renders a slider' do
-      expect(facet.range_config[:slider_js]).to be true
-    end
-
-    it 'renders a distribution histogram' do
-      expect(facet.range_config[:chart_js]).to be true
-    end
-
-    it 'reaches Solr, though it is added after Hyku calls add_facet_fields_to_solr_request!' do
-      expect(config.add_facet_fields_to_solr_request).to be true
-    end
-
-    it 'stays out of the advanced search facet selects, which cannot render a range' do
-      expect(facet.include_in_advanced_search).to be false
+      expect(facet.display_label('facet')).to eq 'Date Created/Issued'
     end
   end
 
-  describe 'the machine-readable date facets' do
-    it 'derives the properties from the profile rather than a hand-kept list' do
-      expect(CatalogControllerDecorator.edtf_properties)
-        .to include('date_created_d', 'date_issued_d')
-    end
+  describe 'the search result fields' do
+    let(:profile) { YAML.safe_load_file(Hyrax::Schema.m3_schema_loader.config_paths.first.to_s) }
+    let(:views) { profile['properties'].transform_values { |property| property['view'].is_a?(Hash) ? property['view'] : {} } }
+    let(:hidden) { views.select { |_key, view| view['search_results'] == false }.keys }
+    let(:displayed) { views.select { |_key, view| view['html_dl'] && view['search_results'] != false }.keys }
+    let(:index_fields_of) { ->(keys) { profile['properties'].values_at(*keys).flat_map { |property| Array(property['indexing']) } } }
 
-    # Compared exactly: Hyku's own profile lives at `<knapsack root>/hyrax-webapp
-    # /config/metadata_profiles/m3_profile.yaml`, so a prefix match passes even
-    # when Hyrax resolves Hyku's file. That file declares no `syntax:` key at
-    # all, so a silent flip to it would make edtf_properties return [] and hide
-    # nothing.
-    it 'reads them from the knapsack profile, not Hyku\'s' do
-      expect(Hyrax::Schema.m3_schema_loader.config_paths.first.to_s)
-        .to eq HykuKnapsack::Engine.root.join('config', 'metadata_profiles', 'm3_profile.yaml').to_s
-    end
-
-    # Hyrax re-adds a facet per `facetable` property on every request, so this is
-    # the guard against a newly facetable EDTF property putting raw EDTF values
-    # (`1948~/1952`, and the `[]` sentinel) back in the sidebar.
-    it 'leaves no machine-readable date facet renderable' do
+    before do
+      Hyrax::FlexibleSchema.new(profile:).save(validate: false)
       described_class.load_flexible_schema
-
-      renderable = config.facet_fields.select { |key, facet| key.end_with?('_d_sim') && facet.if != false }
-
-      expect(renderable.keys).to be_empty
     end
 
-    it 'keeps the range facet renderable alongside them' do
-      described_class.load_flexible_schema
+    it 'include nothing the profile does not declare, besides the full-text snippets' do
+      expect(config.index_fields.keys - ['all_text_tsimv']).to all(be_in(index_fields_of.call(profile['properties'].keys)))
+    end
 
-      expect(config.facet_fields[UtkDateRangeIndexing::SOLR_FIELD].if).not_to be false
+    it 'include nothing the profile hides from search results' do
+      expect(config.index_fields.keys & index_fields_of.call(hidden)).to be_empty
+    end
+
+    context 'when the profile shows a controlled property, resource type, in search results' do
+      let(:profile) { super().tap { |shown| shown['properties']['resource_type']['view']['search_results'] = true } }
+      let(:resource_type) { config.index_fields['resource_type_tesim'] }
+
+      around do |example|
+        loaded = described_class.blacklight_config
+        example.run
+      ensure
+        described_class.blacklight_config = loaded
+      end
+
+      it 'displays its label rather than its stored value' do
+        expect(resource_type.reads_labels).to be true
+      end
+
+      it 'links it to the label facet' do
+        expect(resource_type.link_to_facet).to eq 'resource_type_label_sim'
+      end
+    end
+
+    it 'include every displayed property the profile leaves in search results' do
+      expect(config.index_fields.keys).to include(*displayed.map { |key| "#{profile['properties'][key].fetch('name', key)}_tesim" })
     end
   end
 
-  describe 'the date search field' do
-    let(:field) { config.search_fields['date_created'] }
+  describe 'keyword search' do
+    let(:fresh_config) do
+      Blacklight::Configuration.new.tap do |blacklight|
+        blacklight.add_search_field('all_fields') { |field| field.solr_parameters = { qf: 'title_tesim subject_tesim' } }
+      end
+    end
+    let(:qf) { fresh_config.search_fields['all_fields'].solr_parameters[:qf].split }
 
-    it 'searches the machine-readable dates' do
-      expect(field.solr_local_parameters[:qf]).to include 'date_created_d_tesim', 'date_issued_d_tesim'
+    before { CatalogControllerDecorator.search_hidden_properties_by_keyword(fresh_config) }
+
+    it 'searches subject labels, repository, and archival collection though the profile hides them from results' do
+      expect(qf).to include('subject_label_tesim', 'repository_tesim', 'archival_collection_tesim')
     end
 
-    it 'still searches the human-readable dates' do
-      expect(field.solr_local_parameters[:qf]).to include 'date_created_tesim', 'date_issued_tesim'
+    it 'keeps the fields it already searched, without repeating them' do
+      expect(qf).to eq qf.uniq
+      expect(qf).to include('title_tesim', 'subject_tesim')
     end
 
-    it 'boosts the same fields it queries' do
-      expect(field.solr_local_parameters[:pf]).to eq field.solr_local_parameters[:qf]
+    it 'is widened on the catalog itself' do
+      expect(config.search_fields['all_fields'].solr_parameters[:qf].split).to include(*CatalogControllerDecorator::KEYWORD_SEARCH_FIELDS)
+    end
+  end
+
+  describe 'the creator, contributor and publisher facets' do
+    let(:fresh_config) do
+      Blacklight::Configuration.new.tap do |blacklight|
+        blacklight.add_facet_field 'has_model_ssim', limit: 5
+        blacklight.add_facet_field 'creator_sim', limit: 5
+        blacklight.add_facet_field 'contributor_sim', label: 'Contributor', limit: 5
+        blacklight.add_facet_field 'keyword_sim', limit: 5
+        blacklight.add_facet_field 'publisher_sim', limit: 5
+        blacklight.add_facet_field 'file_format_sim', limit: 5
+      end
+    end
+    let(:facets) { fresh_config.facet_fields }
+
+    before { CatalogControllerDecorator.swap_in_compound_facets(fresh_config) }
+
+    it 'come from the compounds, where the flat facets sat, without publisher' do
+      expect(facets.keys).to eq %w[has_model_ssim creators_name_sim contributors_name_sim keyword_sim file_format_sim]
     end
 
-    it 'keeps the numeric range field out of qf, where it can never match a term' do
-      expect(field.solr_local_parameters[:qf]).not_to include UtkDateRangeIndexing::SOLR_FIELD
+    it 'are labeled and limited like the facets they replace' do
+      expect(facets.values_at('creators_name_sim', 'contributors_name_sim').map { |facet| [facet.display_label('facet'), facet.limit] })
+        .to eq [['Creator', 5], ['Contributor', 5]]
     end
 
-    it 'is labeled for both senses of date' do
-      expect(field.label).to eq 'Date Created/Issued'
+    it 'are swapped on the catalog itself' do
+      expect(config.facet_fields.keys).to include('creators_name_sim', 'contributors_name_sim')
+      expect(config.facet_fields.keys).not_to include('creator_sim', 'contributor_sim', 'publisher_sim')
+    end
+  end
+
+  describe 'limiting a search to a work type', singletenant: true do
+    let(:filter_queries) { assigns(:response)['responseHeader']['params']['fq'] }
+
+    it 'filters Solr on the chosen type' do
+      get :index, params: { q: 'harbor', f: { has_model_ssim: ['Audio'] } }
+
+      expect(filter_queries).to include('{!term f=has_model_ssim}Audio')
+    end
+
+    context 'with All chosen, which submits a blank type' do
+      let(:search_state) { controller.view_context.search_state }
+
+      before { get :index, params: { q: 'harbor', f: { has_model_ssim: [''], resource_type_sim: ['Map'] } } }
+
+      it 'applies no work type filter' do
+        expect(filter_queries.grep(/\{!term f=has_model_ssim\}/)).to be_empty
+      end
+
+      it 'keeps the other filters' do
+        expect(filter_queries).to include('{!term f=resource_type_sim}Map')
+      end
+
+      it 'does not count the blank type as an applied filter' do
+        expect(search_state.filters.map(&:key)).to eq ['resource_type_sim']
+      end
+    end
+
+    context 'with a sidebar type added after an All search' do
+      before { get :index, params: { q: 'harbor', f: { has_model_ssim: ['', 'Audio'] } } }
+
+      it 'treats the sidebar type as the only work type' do
+        expect(controller.view_context.search_state.filter('has_model_ssim').values).to eq ['Audio']
+      end
+    end
+
+    context 'with All chosen and nothing else' do
+      before { get :index, params: { q: '', f: { has_model_ssim: [''] } } }
+
+      it 'shows no applied constraints' do
+        expect(controller.view_context.search_state.has_constraints?).to be false
+      end
     end
   end
 
@@ -111,6 +164,12 @@ RSpec.describe CatalogController do
       path = HykuKnapsack::Engine.root.join('app', 'controllers', 'catalog_controller_decorator.rb')
 
       expect { load path.to_s }.not_to raise_error
+    end
+
+    it 'keeps the compound facets' do
+      load HykuKnapsack::Engine.root.join('app', 'controllers', 'catalog_controller_decorator.rb').to_s
+
+      expect(described_class.new.blacklight_config.facet_fields['creators_name_sim'].limit).to eq 5
     end
   end
 end

@@ -59,6 +59,10 @@ Dir[Rails.root.join('spec', 'support', '**', '*.rb')].each { |f| require f }
 Dir[HykuKnapsack::Engine.root.join('spec', 'support', '**', '*.rb')].each { |f| require f }
 
 ActiveRecord::Migration.maintain_test_schema!
+if Rails.env.test?
+  Hyrax::FlexibleSchema.delete_all
+  Hyrax::FlexibleSchema.create_default_schema
+end
 
 RSpec.configure do |config|
   config.fixture_paths = [Rails.root.join('spec', 'fixtures')]
@@ -74,7 +78,11 @@ RSpec.configure do |config|
   config.include Warden::Test::Helpers, type: :feature
   config.include ActiveJob::TestHelper
 
+  config.before(:suite) { Hyrax::SolrService.wipe! }
+
   config.before do
+    SolrEndpoint.reset!
+    RequestStore.clear!
     DatabaseCleaner.strategy = :transaction
     DatabaseCleaner.start
   end

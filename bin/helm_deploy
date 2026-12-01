@@ -18,7 +18,7 @@ fi
 release_name="${1//_/-}"
 namespace="${2//_/-}"
 
-CHART_VERSION="${CHART_VERSION:-4.0.0}"
+CHART_VERSION="${CHART_VERSION:-4.1.2}"
 
 DEPLOY_IMAGE="${DEPLOY_IMAGE:-ghcr.io/samvera/hyku}"
 WORKER_IMAGE="${WORKER_IMAGE:-ghcr.io/samvera/hyku/worker}"
@@ -27,6 +27,14 @@ WORKER_TAG="${WORKER_TAG:-$DEPLOY_TAG}"
 echo $DEPLOY_TAG
 
 helm pull --untar oci://ghcr.io/samvera/charts/hyrax --version $CHART_VERSION
+
+# TEMPORARY: 4.1.2 can't omit `replicas` for an external autoscaler (samvera/hyrax#7749) or balance nginx
+# across web pods (samvera/hyrax#7771). Overlay those files from notch8/hyrax (4.1.2 plus both); drop once released.
+for file in templates/deployment.yaml templates/deployment-worker.yaml templates/service.yaml files/nginx/server-block.conf; do
+    curl -fsS -o "hyrax/$file" \
+        "https://raw.githubusercontent.com/notch8/hyrax/42b7c66328adab8368abcfe88154b89a951ac858/chart/hyrax/$file"
+done
+
 helm repo update
 
 helm upgrade \

@@ -31,9 +31,7 @@ Three things have to be true before the stack boots:
 ## Running the stack
 
 This is a Fedora-free stack. Wings is off, so Hyrax stores everything in Postgres through Valkyrie
-and no `fcrepo` container starts. It sits behind a `fedora` compose profile, waiting for anyone who
-needs the old path back. `docker-compose.override-nofcrepo4.yml` is what turns Wings off, so keep it
-in `COMPOSE_FILE` below.
+and no `fcrepo` container starts. `docker-compose.yml` is what turns Wings off.
 
 "Off" means no Fedora and no ActiveFedora storage. It does **not** mean the `Wings` constant is
 gone: `Object.const_defined?("Wings")` is still true, and Hyrax branches on exactly that in places,
@@ -52,8 +50,7 @@ by hand. It is also where compose overrides belong: name every file you want in 
 # .env.development
 WEB_PORT=3000:80   # if you are not using dory
 
-# no-Fedora stack; drop the last file to run with Fedora again
-COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:docker-compose.override-nofcrepo4.yml
+COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml
 ```
 
 Setting `COMPOSE_FILE` replaces the default list, so `docker-compose.yml` and the implicit
@@ -77,7 +74,6 @@ so the local Knapsack is used instead of the released gem.
 
 `docker-compose.override.yml` parks `web` and `worker` on `sleep infinity`, mounts `../gems/` for
 working on checked-out gems. Start Rails yourself from `sc sh`.
-`docker-compose.override-nofcrepo4.yml` runs Wings off: Hyrax on Postgres alone, no Fedora container.
 
 ### Compose overrides
 
@@ -105,9 +101,6 @@ services:
   shared `x-app` block, so everyone gets it. Kept in older personal overrides harmlessly. It turns on
   flexible (M3) metadata, and UTK's work types ship no static
   schema YAML, so a non-flexible boot dies with `Hyrax::SchemaLoader::UndefinedSchemaError`.
-
-`docker-compose.override-nofcrepo4.yml` *is* committed, and is what turns Wings off. Both belong in
-`COMPOSE_FILE`.
 
 ### Running the app
 
@@ -139,6 +132,27 @@ place. ERB and Ruby edits need no restart; only assets do.
 `execution_mode = :external` in `hyrax-webapp/config/initializers/good_job.rb` means nothing runs
 in-process, jobs only move while `bundle exec good_job` is up in the worker container. Check
 `GoodJob::Process.count` before concluding a queue is stuck, and never start Sidekiq here.
+
+### Seeding a tenant with production data
+
+A fresh stack has no tenants. One command gives you one that mirrors production:
+
+```bash
+docker compose exec web bash -lc 'cd /app/samvera/hyrax-webapp && bundle exec rake "utk:seed_local[dev]"'
+```
+
+It creates admin@example.com (superadmin, password `testing123`, the account the bundle's records
+name), the tenant (`dev` when no name is given), the M3 profile, production's
+theme, logo, favicon, content blocks, feature flags and URI labels, and then about a dozen public
+works of every type with their collections, branding and files. Production ids are kept, so
+`/concern/books/<id>` is the same work locally and in production. Derivatives are left to the
+worker, so start it first. Running the command again adds nothing.
+
+The bundle (about 32 MB, `utk-seed-2026-11-10.tar.gz`) is a public Google Drive file named by
+`HykuKnapsack::LocalSeed::BUNDLE_URL`, checked against `BUNDLE_SHA256`; it downloads without
+credentials and is cached in `tmp/seed/<sha256>`, so a new bundle is fetched when the constants
+change. The task refuses to run in
+production and never runs on its own.
 
 ## Troubleshooting
 
@@ -211,6 +225,10 @@ named for the latter never matches. Either recreate the containers so the labels
 or name the tenant to match what is routed. A styled Rails 404 means Traefik routed and no account
 matched the host; a plain-text `404 page not found` is Traefik's own and means no route at all.
 
+Plain `docker compose up` routes the wrong hostnames: with no `APP_NAME` in the shell it reads
+`APP_NAME=hyku` from Hyku's `.env`, so the labels match `*-hyku.localhost.direct` and every UTK
+hostname gets Traefik's 404. Use `sc up`, or `APP_NAME=utk-knapsack docker compose up -d`.
+
 ## Migrations
 
 `initialize_app` runs `bin/db-migrate-seed.sh` on `sc up`, which creates, migrates, and seeds the
@@ -222,8 +240,8 @@ bundle exec rails db:migrate
 ```
 
 Rake tasks are the exception to the run-from-the-root rule: they need `Rails.root`, and
-`bin/rails db:migrate` from `/app/samvera` fails with `Unrecognized command`. The Knapsack has no
-`db/` of its own, so the migrations are Hyku's.
+`bin/rails db:migrate` from `/app/samvera` fails with `Unrecognized command`. Most migrations are
+Hyku's; the Knapsack's own `db/migrate` is picked up by the same command.
 
 ## Tests and lint
 
@@ -237,6 +255,9 @@ RAILS_ENV=test bundle exec rails db:create db:migrate
 Without it every spec dies in `rails_helper.rb` at `maintain_test_schema!` with
 `database "hyku_test" does not exist`. Note that `db:migrate` rewrites `hyrax-webapp/db/schema.rb`,
 which shows up as a dirty submodule.
+
+Re-run the same command when a Knapsack migration lands, or specs touching the new table fail with
+`PG::UndefinedTable` while the rest of the suite stays green.
 
 Then, from the Knapsack root (`/app/samvera`), not the submodule:
 
@@ -304,11 +325,63 @@ Pull in fixes from the upstream Knapsack:
 git fetch prime && git merge prime/main
 ```
 
+## Merge strategy
+
+This repo uses **merge commits only** (no squash-merge). Squash-merging can silently roll back the `hyrax-webapp` submodule pointer when a PR contains multiple commits. This happened on hykuup_knapsack PR #758, where a squash-merge reversed a security fix without anyone noticing.
+
+GitHub repo settings have "Allow squash merging" disabled. If you want a clean history, squash your commits locally before merging (`git rebase -i`).
+
 ## CI
 
 `.github/workflows/build-test-lint.yaml` delegates to the reusable `notch8/actions` workflows for
-build, test, lint, and reporting. Deploys are `workflow_dispatch`-only, against the templates in
-`ops/`.
+build, test, lint and reporting. When it passes on a push to `main` or `production`,
+`.github/workflows/deploy.yaml` (Deploy) deploys the commit it tested (see [Deploying](#deploying));
+its run name carries that commit's SHA, since GitHub labels the run with `main`'s HEAD.
+`workflow_dispatch` on Deploy is for ad-hoc and rollback deploys.
+
+## Deploying
+
+Procedure (promotion, verification, publishing, rollback) is the playbook's `knapsack-release`
+skill; install it with [`bin/install-skills`](https://github.com/notch8/playbook/blob/main/bin/install-skills)
+from [notch8/playbook](https://github.com/notch8/playbook). UTK specifics:
+
+| Branch | Environment | kubectl context | Namespace |
+| --- | --- | --- | --- |
+| `main` | dev | `utk-staging` | `utk-knapsack-dev` |
+| `production` | production | utk-production cluster (production environment's `KUBECONFIG_FILE`) | `utk-knapsack-production` |
+
+- `utk-hyku-production` on `r2-besties` and `utk-hyku-{friends,staging}` belong to the legacy
+  utk-hyku app being migrated from. Nothing here deploys to them.
+- **Pre-launch (now):** UTK skips staging and production has no approvals, so it can iterate
+  fast. Release `main` by fast-forwarding `production` and pushing it:
+
+  ```bash
+  git switch production && git pull && git merge --ff-only origin/main && git push
+  ```
+
+  The push runs Build Test Lint; when it passes, the Deploy workflow deploys production and
+  publishes the newest stable draft release, with no approval step. Production can't be force-pushed or deleted.
+  The client QAs on dev first. `utk-knapsack-staging` still exists but only deploys by manual
+  dispatch. A hotfix on `production` gets an auto-opened merge-down PR to `main` from the
+  auto-merger; review and merge it.
+- **At launch:** UTK switches to the hykuup and pals process: `main -> staging -> production` by
+  promotion PR, approvals back on, run with the playbook's `knapsack-release` skill. The settings
+  to restore are listed in #358.
+- Production window: none yet; set one here at launch.
+- Release tags: a production push drafts `vX.Y.Z`, and the deploy publishes it at the deployed
+  commit. Each draft notes the pinned Hyku version and SHA. Stay on `v0.x` until client launch,
+  which is `v1.0.0`.
+- Announcement channel: **#n8-utk**, the client's channel, so write for the client there: what
+  they will notice, no PR numbers or internals. Internal discussion stays in #dev-utk.
+
+#### Weekly cadence (pre-launch)
+
+| When | What |
+| --- | --- |
+| Monday | Dependabot opens the `hyrax-webapp` bump (about 3 days behind Hyku `main`) and any actions bumps. Read the Hyku commits it pulls in, merge, and check that dev deploys. |
+| During the week | The client QAs on dev. Smoke-check dev yourself after the bump: the playbook's [staging QA checklist](https://github.com/notch8/playbook/blob/main/devops/deployments/knapsack-release-onboarding.md#7-your-week), run on dev. |
+| Whenever it's ready | Push `main` to `production` as above, verify the deploy, post what changed in #n8-utk. |
+| Any day | Merge the auto-merger's merge-down PRs. |
 
 ## License
 

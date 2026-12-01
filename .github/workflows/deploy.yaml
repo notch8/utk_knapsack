@@ -1,12 +1,15 @@
 name: "Deploy"
-run-name: Deploy (${{ github.event.workflow_run.head_branch || github.ref_name }} -> ${{ inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'dev') || (github.event.workflow_run.head_branch == 'staging' && 'staging') }}) by @${{ github.actor }}
+# Deploys the commit Build Test Lint tested once it passes: a push to main deploys dev, production
+# deploys production and then publishes the release. Run it by hand to deploy a branch ad hoc, to
+# deploy staging, or to roll back.
+run-name: Deploy (${{ github.event.workflow_run.head_branch || github.ref_name }} -> ${{ inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'dev') || github.event.workflow_run.head_branch }}) ${{ github.event.workflow_run.head_sha || github.sha }} by @${{ github.actor }}
 on:
   workflow_run:
     workflows: ["Build Test Lint"]
     types: [completed]
     branches:
       - main
-      - staging
+      - production
   workflow_dispatch:
     inputs:
       environment:
@@ -17,6 +20,7 @@ on:
         options:
           - dev
           - staging
+          - production
       debug_enabled:
         type: boolean
         description: 'Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)'
@@ -31,20 +35,37 @@ jobs:
       environment: ${{ steps.set.outputs.environment }}
     steps:
       - id: set
-        name: Map branch/input to target environment
+        name: Map branch or input to the target environment
+        env:
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "environment=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
+            echo "environment=$INPUT_ENVIRONMENT" >> "$GITHUB_OUTPUT"
           else
-            case "${{ github.event.workflow_run.head_branch }}" in
+            case "$HEAD_BRANCH" in
               main) echo "environment=dev" >> "$GITHUB_OUTPUT" ;;
-              staging) echo "environment=staging" >> "$GITHUB_OUTPUT" ;;
+              production) echo "environment=production" >> "$GITHUB_OUTPUT" ;;
             esac
           fi
 
   deploy:
     needs: determine-environment
-    uses: notch8/actions/.github/workflows/deploy.yaml@v1.0.11
+    concurrency:
+      group: deploy-${{ needs.determine-environment.outputs.environment }}
+      cancel-in-progress: false
+    uses: notch8/actions/.github/workflows/deploy.yaml@v1.0.17
+    secrets: inherit
     with:
       environment: ${{ needs.determine-environment.outputs.environment }}
-    secrets: inherit
+
+  publish-release:
+    needs: deploy
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'production' }}
+    permissions:
+      actions: read
+      contents: write
+    uses: notch8/actions/.github/workflows/publish-release.yaml@v1.0.17
+    with:
+      sha: ${{ github.event.workflow_run.head_sha }}
+      deploy-run-id: ${{ github.run_id }}

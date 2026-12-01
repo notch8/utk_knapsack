@@ -1,13 +1,20 @@
 # frozen_string_literal: true
 
+require 'hyku_knapsack/monitoring_middleware'
+
 module HykuKnapsack
   class Engine < ::Rails::Engine
     isolate_namespace HykuKnapsack
 
+    # Ahead of Rack::Attack, sessions and tenant middleware so Puma stats stay cheap and DB-independent.
+    initializer 'hyku_knapsack.monitoring_middleware' do |app|
+      app.middleware.insert_before 0, HykuKnapsack::MonitoringMiddleware
+    end
+
     # Rails serves the host app's public/ only; without this anything the
     # knapsack ships there, such as a generated IIIF viewer, 404s.
     initializer 'hyku_knapsack.static_assets' do |app|
-      app.middleware.use ::ActionDispatch::Static, HykuKnapsack::Engine.root.join('public').to_s
+      app.middleware.insert_after ::Rack::Sendfile, ::ActionDispatch::Static, HykuKnapsack::Engine.root.join('public').to_s
     end
 
     # Flipflop loads the host app's config/features.rb only; register the
@@ -80,29 +87,9 @@ module HykuKnapsack
         if Hyrax.config.respond_to?(:schema_loader_config_search_paths)
     end
 
-    config.to_prepare do
-      HykuKnapsack::Engine.root.glob("app/**/*_decorator*.rb").sort.each do |c|
-        Rails.configuration.cache_classes ? require(c) : load(c)
-      end
-
-      HykuKnapsack::Engine.root.glob("lib/**/*_decorator*.rb").sort.each do |c|
-        Rails.configuration.cache_classes ? require(c) : load(c)
-      end
-
-      # Reload pass only: to_prepare runs before concern registration. A knapsack
-      # that DEFERS registration must also call this at the end of its own
-      # registration block for the boot pass. See HykuKnapsack::ReseedValidChildConcerns.
-      HykuKnapsack::ReseedValidChildConcerns.call
-    end
-
-    config.after_initialize do
-      derivative_services = [IiifPrint::PluggableDerivativeService]
-      if Hyrax.config.respond_to?(:derivative_services=)
-        Hyrax.config.derivative_services = derivative_services
-      else
-        Hyrax::DerivativeService.services = derivative_services
-      end
-
+    # Put the knapsack's views first and register its helpers. Called from both
+    # `to_prepare` and `after_initialize`; see the `to_prepare` block for why.
+    def self.prepend_knapsack_view_paths!
       # This is the opposite of what you usually want to do.  Normally app views override engine
       # views but in our case things in the Knapsack override what is in the application.
       # Furthermore we need to account for when the ApplicationController and it's descendants set
@@ -119,15 +106,49 @@ module HykuKnapsack
         paths = [HykuKnapsack::Engine.root.join('app', 'views').to_s] + paths
         klass.view_paths = paths.uniq
       end
-      ::ApplicationController.send :helper, HykuKnapsack::Engine.helpers
+      # By name, not `Engine.helpers`, which is built once and would keep the helper modules from before a reload.
+      ::ApplicationController.helper(*ActionController::Base.all_helpers_from_path(HykuKnapsack::Engine.helpers_paths))
+    end
 
-      ##
-      # Ensure that all knapsack locales are the "first choice" of keys.  We've already done this in
-      # the catalog controller to appease the Blacklight constraint of having translations loaded.
-      # However, between loading those translations in the catalog controller and now, the
-      # underlying application and even other engines might have further amended the load path.
-      # This is our "best" chance to do it at the latest possible moment.
-      HykuKnapsack::Engine.load_translations!
+    config.to_prepare do
+      HykuKnapsack::Engine.root.glob("app/**/*_decorator*.rb").sort.each do |c|
+        Rails.configuration.cache_classes ? require(c) : load(c)
+      end
+
+      HykuKnapsack::Engine.root.glob("lib/**/*_decorator*.rb").sort.each do |c|
+        Rails.configuration.cache_classes ? require(c) : load(c)
+      end
+
+      # Reload pass only: to_prepare runs before concern registration. A knapsack
+      # that DEFERS registration must also call this at the end of its own
+      # registration block for the boot pass. See HykuKnapsack::ReseedValidChildConcerns.
+      HykuKnapsack::ReseedValidChildConcerns.call
+
+      # The dev reloader replaces ApplicationController, dropping the view paths and
+      # helpers `after_initialize` set at boot (that hook runs only once), so re-apply
+      # them on every reload. Before ApplicationController loads (early boot
+      # `to_prepare`), `after_initialize` handles the boot pass.
+      HykuKnapsack::Engine.prepend_knapsack_view_paths! if defined?(::ApplicationController)
+    end
+
+    config.after_initialize do
+      derivative_services = [IiifPrint::PluggableDerivativeService]
+      if Hyrax.config.respond_to?(:derivative_services=)
+        Hyrax.config.derivative_services = derivative_services
+      else
+        Hyrax::DerivativeService.services = derivative_services
+      end
+
+      HykuKnapsack::Engine.prepend_knapsack_view_paths!
+    end
+
+    ##
+    # Ensure that all knapsack locales are the "first choice" of keys.  The underlying application
+    # and even other engines might have amended the load path, so this is our "best" chance to do
+    # it at the latest possible moment.
+    initializer 'hyku_knapsack.load_translations_last' do |app|
+      app.config.to_prepare { HykuKnapsack::Engine.load_translations! }
+      app.config.after_initialize { HykuKnapsack::Engine.load_translations! }
     end
   end
 end

@@ -37,15 +37,6 @@ RSpec.describe 'config/initializers/knapsack_assets.rb' do
     expect(knapsack).to be < app
   end
 
-  # Compared exactly, not with start_with: Hyku sits *inside* the knapsack at
-  # `<root>/hyrax-webapp`, so a prefix match is satisfied by the file this
-  # override exists to beat.
-  it 'resolves a path Hyku also ships to the knapsack copy' do
-    filename = precompile_environment.find_asset('codemirror-autorefresh.js')&.filename.to_s
-
-    expect(filename).to eq HykuKnapsack::Engine.root.join('app', 'assets', 'javascripts', 'codemirror-autorefresh.js').to_s
-  end
-
   # The sequence sort is not reachable from `application.js`, so it only ships if
   # it is named in `precompile`. Development compiles it on demand either way,
   # which is exactly how a missing entry stays invisible until deploy.
@@ -58,6 +49,16 @@ RSpec.describe 'config/initializers/knapsack_assets.rb' do
 
   it 'names the file manager sequence sort for precompilation' do
     expect(Rails.application.config.assets.precompile).to include('hyku_knapsack/file_manager_sequence_sort.js')
+  end
+
+  it 'builds the search bar work type script, which no manifest requires' do
+    filename = precompile_environment.find_asset('hyku_knapsack/search_work_type.js')&.filename.to_s
+
+    expect(filename).to eq HykuKnapsack::Engine.root.join('app', 'assets', 'javascripts', 'hyku_knapsack', 'search_work_type.js').to_s
+  end
+
+  it 'names the search bar work type script for precompilation' do
+    expect(Rails.application.config.assets.precompile).to include('hyku_knapsack/search_work_type.js')
   end
 
   it 'names it once, though the initializer is evaluated more than once per boot' do

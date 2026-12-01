@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 # OVERRIDE Hyku v7.1.0 to facet creator and contributor from the compound
-# properties instead of the flat ones, and to drop the publisher facet.
+# properties instead of the flat ones, to drop the publisher facet, to leave the
+# search result fields to the M3 profile, to keep subject, repository and
+# archival collection in keyword search, and to ignore blank filter values from
+# the search bar's work type menu.
 #
 # UTK records agents as `creators` / `contributors` compounds (name + role), so
 # the facetable Solr field is the sub-property's derived `<compound>_name_sim`
@@ -9,76 +12,69 @@
 # publisher is a `contributors` role now, so no property writes that field and
 # the facet would always render empty.
 module CatalogControllerDecorator
+  # OVERRIDE: compound fields don't have a way to be automatically faceted, so we manually swap them in
   COMPOUND_FACETS = {
     'creator_sim' => ['creators_name_sim', { label: 'Creator', limit: 5 }],
     'contributor_sim' => ['contributors_name_sim', { label: 'Contributor', limit: 5 }],
     'publisher_sim' => nil
   }.freeze
 
-  module_function
+  # OVERRIDE: Hyrax adds a property to keyword search only when the profile shows it in search results.
+  KEYWORD_SEARCH_FIELDS = %w[
+    subject_tesim
+    subject_label_tesim
+    repository_tesim
+    archival_collection_tesim
+  ].freeze
 
-  # Blacklight's `facet_fields` is insertion-ordered and the sidebar renders in
-  # that order, so each replacement is spliced in where the facet it replaces
-  # sat rather than appended to the end.
-  def swap_in_compound_facets(config)
-    rebuilt = config.facet_fields.each_with_object({}) do |(key, field_config), memo|
-      unless COMPOUND_FACETS.key?(key)
-        memo[key] = field_config
-        next
+  class << self
+    # Blacklight's `facet_fields` is insertion-ordered and the sidebar renders in
+    # that order, so each replacement is spliced in where the facet it replaces
+    # sat rather than appended to the end.
+    def swap_in_compound_facets(config)
+      rebuilt = config.facet_fields.each_with_object({}) do |(key, field_config), memo|
+        unless COMPOUND_FACETS.key?(key)
+          memo[key] = field_config
+          next
+        end
+
+        name, options = COMPOUND_FACETS[key]
+        next if name.blank?
+
+        memo[name] = Blacklight::Configuration::FacetField.new(field: name, **options).normalize!
       end
 
-      name, options = COMPOUND_FACETS[key]
-      next if name.blank?
-
-      memo[name] = Blacklight::Configuration::FacetField.new(field: name, **options).normalize!
+      config.facet_fields.replace(rebuilt)
     end
 
-    config.facet_fields.replace(rebuilt)
-  end
+    # OVERRIDE: Hyrax adds index fields per profile property but never removes the ones Hyku declares
+    def leave_index_fields_to_the_profile(config)
+      config.index_fields.slice!('all_text_tsimv')
+    end
 
-  def add_date_range_facet(config)
-    return if config.facet_fields.key?(UtkDateRangeIndexing::SOLR_FIELD)
-
-    config.add_facet_field UtkDateRangeIndexing::SOLR_FIELD,
-                           label: 'Date Created/Issued',
-                           range: { assumed_boundaries: [1800, Time.zone.now.year + 2] },
-                           include_in_advanced_search: false
-  end
-
-  def edtf_properties
-    profile = YAML.safe_load_file(Hyrax::Schema.m3_schema_loader.config_paths.first.to_s)
-
-    profile.fetch('properties', {}).select { |_name, prop| prop['syntax'].to_s.casecmp?('edtf') }.keys
-  end
-
-  def hide_machine_readable_date_facets(config)
-    edtf_properties.each do |itemprop|
-      key = "#{itemprop}_sim"
-      next if config.facet_fields.key?(key)
-
-      config.add_facet_field key, show: false, include_in_request: false, include_in_advanced_search: false
+    def search_hidden_properties_by_keyword(config)
+      solr_parameters = config.search_fields['all_fields'].solr_parameters
+      solr_parameters[:qf] = (solr_parameters[:qf].split | KEYWORD_SEARCH_FIELDS).join(' ')
     end
   end
 
-  def search_machine_readable_dates(config)
-    fields = %w[
-      date_created_d_tesim
-      date_issued_d_tesim
-      date_created_tesim
-      date_issued_tesim
-    ].join(' ')
+  private
 
-    config.search_fields['date_created']&.tap do |field|
-      field.label = 'Date Created/Issued'
-      field.solr_local_parameters = { qf: fields, pf: fields }
-    end
+  # OVERRIDE: the search bar's "All" work type submits a blank filter value, which Blacklight counts as an applied filter
+  def drop_blank_filter_values
+    return unless params[:f].respond_to?(:each_pair)
+
+    filters = params[:f].to_unsafe_h.transform_values { |values| values.is_a?(Array) ? values.compact_blank : values }.compact_blank
+    filters.empty? ? params.delete(:f) : params[:f] = filters
   end
 end
 
+CatalogController.prepend(CatalogControllerDecorator)
+# Prepended: later callbacks build and memoize the search state from the raw params.
+CatalogController.prepend_before_action :drop_blank_filter_values, only: :index
+
 CatalogController.configure_blacklight do |config|
   CatalogControllerDecorator.swap_in_compound_facets(config)
-  CatalogControllerDecorator.add_date_range_facet(config)
-  CatalogControllerDecorator.hide_machine_readable_date_facets(config)
-  CatalogControllerDecorator.search_machine_readable_dates(config)
-  config.add_facet_fields_to_solr_request!
+  CatalogControllerDecorator.leave_index_fields_to_the_profile(config)
+  CatalogControllerDecorator.search_hidden_properties_by_keyword(config)
 end

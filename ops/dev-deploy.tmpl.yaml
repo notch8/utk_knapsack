@@ -1,4 +1,6 @@
-replicaCount: 2
+replicaCount: 1
+# KEDA owns the replica count; keeps deploys from resetting it.
+externallyScaled: true
 
 resources:
   limits:
@@ -8,10 +10,25 @@ resources:
     memory: "2Gi"
     cpu: "250m"
 
+# Chart default path "/" does a full Solr+DB-backed page render - too slow/heavy for a health check. /healthz (okcomputer, mounted by Hyrax's own config/initializers/1_healthz.rb) is cheap and dependency-free. Same config as utk-hyku production.
+startupProbe:
+  enabled: true
+  path: "/healthz"
+  failureThreshold: 30
 livenessProbe:
-  enabled: false
+  enabled: true
+  path: "/healthz"
+  initialDelaySeconds: 15
+  periodSeconds: 60
+  timeoutSeconds: 60
+  failureThreshold: 6
 readinessProbe:
-  enabled: false
+  enabled: true
+  path: "/healthz"
+  initialDelaySeconds: 15
+  periodSeconds: 60
+  timeoutSeconds: 60
+  failureThreshold: 6
 
 # No commonLabels/podLabels in this chart, so podAnnotations is the only lever for tying pods to the project/environment.
 podAnnotations:
@@ -71,6 +88,14 @@ extraVolumeMounts: &volMounts
   - name: uploads
     mountPath: /app/samvera/hyrax-webapp/storage/files
     subPath: storage-files
+  - name: tmp
+    mountPath: /tmp
+
+# Capped so runaway temp files evict this web pod instead of filling the node's disk.
+extraVolumes:
+  - name: tmp
+    emptyDir:
+      sizeLimit: 20Gi
 
 ingress:
   enabled: true
@@ -163,7 +188,7 @@ extraEnvVars: &envVars
   - name: HYKU_ROOT_HOST
     value: utk-knapsack-dev.notch8.cloud
   - name: HYKU_SHOW_BACKTRACE
-    value: "true"
+    value: "false"
   - name: HYRAX_ACTIVE_JOB_QUEUE
     value: good_job
   - name: HYRAX_ANALYTICS
@@ -248,6 +273,10 @@ extraEnvVars: &envVars
     value: string
 
 worker:
+  # Long enough for in-flight jobs to finish on scale-down and rollout (chart default is 30s).
+  terminationGracePeriodSeconds: 10800
+  # KEDA owns the replica count; keeps deploys from resetting it.
+  externallyScaled: true
   resources:
     limits:
       memory: "6Gi"
@@ -256,8 +285,18 @@ worker:
       memory: "3Gi"
       cpu: "100m"
   replicaCount: 1
+  # Scaled on GoodJob queue depth by the KEDA ScaledObject in extraDeploy below.
+  autoscaling:
+    enabled: false
   extraVolumeMounts: *volMounts
+  extraVolumes:
+    - name: tmp
+      emptyDir: {}
   extraEnvVars: *envVars
+  # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
+  extraEnvFrom:
+    - configMapRef:
+        name: utk-knapsack-dev-hyrax-worker-queues
   affinity:
     podAntiAffinity:
       preferredDuringSchedulingIgnoredDuringExecution:
@@ -278,6 +317,295 @@ podSecurityContext:
   fsGroup: 101
   fsGroupChangePolicy: "OnRootMismatch"
 
+# KEDA owns the web and worker HPAs (extraDeploy below); FITS has none, so its HPA is in extraDeploy too.
+# The chart still hardcodes `replicas:` on the fits Deployment, so each deploy resets it to 1
+# until its HPA corrects it.
+autoscaling:
+  enabled: false
+
+# Dedicated worker for the `auxiliary` queue (A/V derivatives): one job at a time, own CPU/memory.
+# Mirrored by the auxiliary-worker Deployment in extraDeploy below.
+workerAuxiliary:
+  replicaCount: 1
+  terminationGracePeriodSeconds: 10800
+  resources:
+    limits:
+      memory: "6Gi"
+      cpu: "1500m"
+    requests:
+      memory: "1Gi"
+      cpu: "100m"
+
+extraDeploy:
+  # KEDA (installed per cluster by notch8-ops) owns the web and worker HPAs.
+  - apiVersion: keda.sh/v1alpha1
+    kind: TriggerAuthentication
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-good-job-db'
+    spec:
+      secretTargetRef:
+        - parameter: password
+          name: '{{ include "hyrax.fullname" . }}'
+          key: DB_PASSWORD
+  # Jobs queued or running, excluding `auxiliary` (own worker); one replica per GOOD_JOB_MAX_THREADS (5) jobs.
+  - apiVersion: keda.sh/v1alpha1
+    kind: ScaledObject
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-worker'
+    spec:
+      scaleTargetRef:
+        name: '{{ include "hyrax.fullname" . }}-worker'
+      minReplicaCount: 1
+      maxReplicaCount: 2
+      pollingInterval: 30
+      advanced:
+        horizontalPodAutoscalerConfig:
+          behavior:
+            scaleDown:
+              stabilizationWindowSeconds: 900
+              policies:
+                - type: Pods
+                  value: 1
+                  periodSeconds: 300
+      triggers:
+        - type: postgresql
+          # Cache the count for pollingInterval; uncached, the HPA re-runs the query every ~15s.
+          useCachedMetrics: true
+          metadata:
+            host: postgres-18-pooler.postgres.svc.cluster.local
+            port: "5432"
+            userName: postgres
+            dbName: utk_knapsack_dev
+            sslmode: require
+            targetQueryValue: "5"
+            query: >-
+              SELECT count(*) FROM good_jobs
+              WHERE finished_at IS NULL
+              AND COALESCE(scheduled_at, created_at) <= now()
+              AND queue_name <> 'auxiliary'
+          authenticationRef:
+            name: '{{ include "hyrax.fullname" . }}-good-job-db'
+  # Auxiliary (A/V derivative) worker: 1 replica per queued-or-running job, 0 when idle; scale-down never outruns terminationGracePeriodSeconds.
+  - apiVersion: keda.sh/v1alpha1
+    kind: ScaledObject
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-auxiliary-worker'
+    spec:
+      scaleTargetRef:
+        name: '{{ include "hyrax.fullname" . }}-auxiliary-worker'
+      minReplicaCount: 0
+      maxReplicaCount: 1
+      pollingInterval: 30
+      cooldownPeriod: 600
+      advanced:
+        horizontalPodAutoscalerConfig:
+          behavior:
+            scaleDown:
+              stabilizationWindowSeconds: 600
+              policies:
+                - type: Pods
+                  value: 1
+                  periodSeconds: 300
+      triggers:
+        - type: postgresql
+          metadata:
+            host: postgres-18-pooler.postgres.svc.cluster.local
+            port: "5432"
+            userName: postgres
+            dbName: utk_knapsack_dev
+            sslmode: require
+            targetQueryValue: "1"
+            query: >-
+              SELECT count(*) FROM good_jobs
+              WHERE finished_at IS NULL
+              AND COALESCE(scheduled_at, created_at) <= now()
+              AND queue_name = 'auxiliary'
+          authenticationRef:
+            name: '{{ include "hyrax.fullname" . }}-good-job-db'
+  # Scales on Puma thread saturation (leading) or any backlog (already queueing); KEDA takes the larger.
+  - apiVersion: keda.sh/v1alpha1
+    kind: ScaledObject
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}'
+    spec:
+      scaleTargetRef:
+        name: '{{ include "hyrax.fullname" . }}'
+      minReplicaCount: 1
+      maxReplicaCount: 3
+      fallback:
+        failureThreshold: 3
+        replicas: 2
+        behavior: currentReplicasIfHigher
+      advanced:
+        horizontalPodAutoscalerConfig:
+          behavior:
+            scaleDown:
+              stabilizationWindowSeconds: 600
+              # Without this, the default policy removes pods down to target in one step (seen: 5->2).
+              policies:
+                - type: Pods
+                  value: 1
+                  periodSeconds: 60
+      triggers:
+        - type: prometheus
+          metricType: Value
+          metadata:
+            serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+            threshold: "0.7"
+            query: >-
+              1 - sum(puma_pool_capacity{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"})
+              / sum(puma_max_threads{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"})
+        - type: prometheus
+          metricType: AverageValue
+          metadata:
+            serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+            threshold: "1"
+            query: >-
+              sum(puma_backlog{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"})
+  - apiVersion: monitoring.coreos.com/v1
+    kind: PodMonitor
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-puma'
+    spec:
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: hyrax
+          app.kubernetes.io/instance: '{{ .Release.Name }}'
+      podMetricsEndpoints:
+        - port: http
+          path: /monitoring/metrics
+          interval: 15s
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-worker-queues'
+    data:
+      GOOD_JOB_QUEUES: "-auxiliary"
+  - |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: {{ include "hyrax.fullname" . }}-auxiliary-worker
+      labels:
+        {{- include "hyrax.labels" . | nindent 4 }}
+    spec:
+      replicas: {{ .Values.workerAuxiliary.replicaCount }}
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: hyrax-auxiliary-worker
+          app.kubernetes.io/instance: {{ .Release.Name }}
+      template:
+        metadata:
+          annotations:
+            {{- toYaml .Values.podAnnotations | nindent 8 }}
+            cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+          labels:
+            app.kubernetes.io/name: hyrax-auxiliary-worker
+            app.kubernetes.io/instance: {{ .Release.Name }}
+        spec:
+          terminationGracePeriodSeconds: {{ .Values.workerAuxiliary.terminationGracePeriodSeconds }}
+          initContainers:
+            - name: service-wait
+              image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+              envFrom:
+                - configMapRef:
+                    name: {{ include "hyrax.fullname" . }}-env
+                - secretRef:
+                    name: {{ template "hyrax.fullname" . }}
+              env:
+                {{- toYaml .Values.worker.extraEnvVars | nindent 12 }}
+              command:
+                - sh
+                - -c
+                - service-wait.sh "${DOLLAR}REDIS_HOST:6379"
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 8 }}
+          {{- end }}
+          serviceAccountName: {{ include "hyrax.serviceAccountName" . }}
+          securityContext:
+            {{- toYaml .Values.worker.podSecurityContext | nindent 8 }}
+          containers:
+            - name: {{ .Chart.Name }}-auxiliary-worker
+              image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+              envFrom:
+                - configMapRef:
+                    name: {{ include "hyrax.fullname" . }}-env
+                - secretRef:
+                    name: {{ template "hyrax.fullname" . }}
+                {{- if .Values.solrExistingSecret }}
+                - secretRef:
+                    name: {{ .Values.solrExistingSecret }}
+                {{- end }}
+              env:
+                {{- toYaml .Values.worker.extraEnvVars | nindent 12 }}
+                - name: GOOD_JOB_QUEUES
+                  value: "auxiliary:1"
+              volumeMounts:
+                - name: derivatives
+                  mountPath: /app/samvera/derivatives
+                - name: uploads
+                  subPath: file_cache
+                  mountPath: /app/samvera/file_cache
+                - name: uploads
+                  subPath: uploads
+                  mountPath: /app/samvera/uploads
+                {{- with .Values.worker.extraVolumeMounts }}
+                {{- toYaml . | nindent 12 }}
+                {{- end }}
+              resources:
+                {{- toYaml .Values.workerAuxiliary.resources | nindent 12 }}
+          volumes:
+            - name: derivatives
+              persistentVolumeClaim:
+                claimName: {{ template "hyrax.fullname" . }}-derivatives
+            - name: uploads
+              persistentVolumeClaim:
+                claimName: {{ template "hyrax.fullname" . }}-uploads
+            - name: tmp
+              emptyDir: {}
+  - apiVersion: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    metadata:
+      name: '{{ include "hyrax.fits.fullname" . }}'
+    spec:
+      scaleTargetRef:
+        apiVersion: apps/v1
+        kind: Deployment
+        name: '{{ include "hyrax.fits.fullname" . }}'
+      minReplicas: 1
+      maxReplicas: 2
+      metrics:
+        - type: Resource
+          resource:
+            name: cpu
+            target:
+              type: AverageValue
+              averageValue: 500m
+  # cluster-autoscaler honours PDBs when draining a node.
+  - apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}'
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: hyrax
+          app.kubernetes.io/instance: '{{ .Release.Name }}'
+  - apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: '{{ include "hyrax.fullname" . }}-worker'
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: hyrax-worker
+          app.kubernetes.io/instance: '{{ .Release.Name }}'
+
 embargoRelease:
   enabled: false
 leaseRelease:
@@ -291,6 +619,17 @@ postgresql:
   pool: 10
 redis:
   master:
+    # Keeps cluster-autoscaler scale-downs from evicting Redis; the lasting fix is notch8/notch8-ops#864.
+    podAnnotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    # Solr's nodegroup isn't autoscaled; this Redis volume is in us-east-2c, where there's a Solr node.
+    nodeSelector:
+      workload: solr
+    tolerations:
+      - key: workload
+        operator: Equal
+        value: solr
+        effect: NoSchedule
     resources:
       limits:
         memory: "512Mi"
@@ -316,11 +655,7 @@ extraInitContainers:
   - name: load-solr-config
     image: "ghcr.io/$REPO_LOWER/web:$TAG"
     imagePullPolicy: IfNotPresent
-    envFrom:
-      - configMapRef:
-          name: utk-knapsack-dev-hyrax-env
-      - secretRef:
-          name: utk-knapsack-dev-hyrax
+    env: *envVars
     command:
       - sh
       - -c
@@ -358,6 +693,10 @@ externalSolrPassword: $SOLR_ADMIN_PASSWORD
 
 nginx:
   enabled: true
+  # nginx.upstream comes from the notch8/hyrax overlay in bin/helm_deploy (samvera/hyrax#7771).
+  upstream:
+    leastConn: true
+    resolver: kube-dns.kube-system.svc.cluster.local valid=10s
   service:
     type: ClusterIP
   image:
@@ -427,6 +766,11 @@ nginx:
   accessLogFormat: loki
   extraServerBlockConfig: |-
     include /etc/nginx/secrets/iiif-origin-verify.conf;
+
+    # Puma stats are for in-cluster scraping only; Prometheus hits the pods directly.
+    location ^~ /monitoring {
+        return 404;
+    }
 
     ## Gates IIIF tile requests, then proxies to CloudFront -- see terraform/cloudfront_iiif.tf in notch8-ops.
     location ^~ /iiif {

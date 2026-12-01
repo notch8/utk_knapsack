@@ -10,6 +10,8 @@ Hyrax.config do |config|
   config.admin_set_model = 'AdminControl'
 
   config.flexible = ActiveModel::Type::Boolean.new.cast(ENV.fetch('HYRAX_FLEXIBLE', 'true'))
+  config.derivative_options[:video].reject! { |output| output[:label] == 'webm' }
+  config.derivative_options[:audio].reject! { |output| output[:label] == 'ogg' }
 
   # Prepend to ensure knapsack profile is checked before the host app's profiles.
   config.schema_loader_config_search_paths.unshift(HykuKnapsack::Engine.root) \
@@ -38,4 +40,41 @@ Rails.application.config.after_initialize do
   end
 
   HykuKnapsack::ReseedValidChildConcerns.call
+end
+
+Rails.application.config.after_initialize do
+  Hyrax.config.collection_terms = %i[
+    abstract
+    date_created
+    date_issued
+    creators
+    contributors
+    publication_place
+    subject
+    keyword
+    repository
+    language
+    spatial
+    coordinates
+    extent
+    form
+    resource_type
+    note
+    rights_statement
+    provider
+    call_number
+    ark
+  ]
+end
+
+Rails.application.config.to_prepare do
+  Hyrax.config.iiif_av_viewer = :clover
+  Hyku::ListenerSubscription.replace(HykuKnapsack::AvTranscriptsListener.new)
+
+  # Answers for the remote authorities UtkUriLabelIndexing writes labels for, so the
+  # catalog reads those label fields instead of rendering the stored URI.
+  Hyrax.config.controlled_vocabulary_label_service = Utk::ControlledVocabularyLabelService.new
+
+  postgres_query_service = Array(Hyrax.query_service.try(:services)).first || Hyrax.query_service
+  postgres_query_service.custom_queries.register_query_handler(HykuKnapsack::CustomQueries::FindFileSetsWithoutThumbnail)
 end
