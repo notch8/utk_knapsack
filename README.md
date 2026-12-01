@@ -348,40 +348,38 @@ from [notch8/playbook](https://github.com/notch8/playbook). UTK specifics:
 | Branch | Environment | kubectl context | Namespace |
 | --- | --- | --- | --- |
 | `main` | dev | `utk-staging` | `utk-knapsack-dev` |
+| `staging` | staging | `utk-staging` | `utk-knapsack-staging` |
 | `production` | production | utk-production cluster (production environment's `KUBECONFIG_FILE`) | `utk-knapsack-production` |
 
 - `utk-hyku-production` on `r2-besties` and `utk-hyku-{friends,staging}` belong to the legacy
   utk-hyku app being migrated from. Nothing here deploys to them.
-- **Pre-launch (now):** UTK skips staging and production has no approvals, so it can iterate
-  fast. Release `main` by fast-forwarding `production` and pushing it:
-
-  ```bash
-  git switch production && git pull && git merge --ff-only origin/main && git push
-  ```
-
-  The push runs Build Test Lint; when it passes, the Deploy workflow deploys production and
-  publishes the newest stable draft release, with no approval step. Production can't be force-pushed or deleted.
-  The client QAs on dev first. `utk-knapsack-staging` still exists but only deploys by manual
-  dispatch. A hotfix on `production` gets an auto-opened merge-down PR to `main` from the
-  auto-merger; review and merge it.
-- **At launch:** UTK switches to the hykuup and pals process: `main -> staging -> production` by
-  promotion PR, approvals back on, run with the playbook's `knapsack-release` skill. The settings
-  to restore are listed in #358.
-- Production window: none yet; set one here at launch.
-- Release tags: a production push drafts `vX.Y.Z`, and the deploy publishes it at the deployed
-  commit. Each draft notes the pinned Hyku version and SHA. Stay on `v0.x` until client launch,
-  which is `v1.0.0`.
+- A push to any of those branches deploys automatically: once Build Test Lint passes, the Deploy
+  workflow deploys that commit. Its run name shows the branch, e.g.
+  `Deploy (production -> production)`; dispatch it by hand for ad-hoc and rollback deploys.
+- Promotion is `main` -> `staging` -> `production` by merge-commit PR only, never squash.
+  UTK launched on 2026-12-01; before that, `main` was fast-forwarded straight to `production`
+  (#358).
+- Production window: Wednesdays 12-2pm Eastern (9-11am Pacific), never Friday, until the client
+  asks for another. Merging the `staging` -> `production` PR is the deploy, so merge it inside the
+  window.
+- Release tags are UTK's own `v1.x` line, not Hyku's. Each release draft's
+  footer records the pinned Hyku version and SHA.
+- Production deploys wait for approval from `@notch8/hyku-knapsack-owners` on the `production`
+  environment.
 - Announcement channel: **#n8-utk**, the client's channel, so write for the client there: what
-  they will notice, no PR numbers or internals. Internal discussion stays in #dev-utk.
+  they will notice, no PR numbers or internals. Post "deploying now" before merging the
+  production promotion, and the release link with a short summary once it is published.
+  Internal discussion stays in #dev-utk.
 
-#### Weekly cadence (pre-launch)
+#### Weekly cadence
 
 | When | What |
 | --- | --- |
-| Monday | Dependabot opens the `hyrax-webapp` bump (about 3 days behind Hyku `main`) and any actions bumps. Read the Hyku commits it pulls in, merge, and check that dev deploys. |
-| During the week | The client QAs on dev. Smoke-check dev yourself after the bump: the playbook's [staging QA checklist](https://github.com/notch8/playbook/blob/main/devops/deployments/knapsack-release-onboarding.md#7-your-week), run on dev. |
-| Whenever it's ready | Push `main` to `production` as above, verify the deploy, post what changed in #n8-utk. |
-| Any day | Merge the auto-merger's merge-down PRs. |
+| Monday, when Hyku has released | Dependabot opens the `hyrax-webapp` bump. Read its Hyku Bump Report, add any knapsack changes it needs to the same PR, merge, and check that dev deploys. |
+| Monday by end of day | Merge the `main` -> `staging` promotion PR. |
+| Monday to Wednesday morning | QA on staging: the smoke checks in the playbook's [knapsack release onboarding](https://github.com/notch8/playbook/blob/main/devops/deployments/knapsack-release-onboarding.md#7-your-week), plus whatever this week's changes touched. The client can review on staging too. |
+| Wednesday 12-2pm ET | Announce in #n8-utk, promote `staging` -> `production` with `/knapsack-release`, verify, publish the release, post it. |
+| Any day | Merge the auto-merger's merge-down PRs. Hotfixes follow the skill's Hotfix section. |
 
 ## License
 
