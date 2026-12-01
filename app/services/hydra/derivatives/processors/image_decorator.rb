@@ -10,8 +10,12 @@ module Hydra
       module ImageDecorator
         class Jp2DecodeError < StandardError; end
 
-        JP2_SIGNATURES = ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
         JP2_DECODER_LIMITS = { rlimit_as: 2 * 1024**3, rlimit_cpu: 60 }.freeze
+
+        def self.prepended(base)
+          # Magic bytes of a JP2 file and of a bare J2K codestream.
+          base.class_attribute :jp2_signatures, default: ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
+        end
 
         protected
 
@@ -53,7 +57,7 @@ module Hydra
 
         def jp2_source?
           header = File.binread(source_path, 12).to_s
-          JP2_SIGNATURES.any? { |signature| header.start_with?(signature) }
+          jp2_signatures.any? { |signature| header.start_with?(signature) }
         end
 
         # Nil when the header is unusable; the full image is decoded as before.
