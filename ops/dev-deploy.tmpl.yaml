@@ -14,7 +14,10 @@ resources:
 startupProbe:
   enabled: true
   path: "/healthz"
-  failureThreshold: 30
+  # Puma listens ~28s after start; a short period marks the pod Ready within ~2s of that.
+  initialDelaySeconds: 10
+  periodSeconds: 2
+  failureThreshold: 150
 livenessProbe:
   enabled: true
   path: "/healthz"
@@ -46,17 +49,8 @@ affinity:
             matchLabels:
               app.kubernetes.io/name: hyrax
 
-# db-setup's migration-count check queries schema_migrations before db:create
-# ever runs, so it dies under `set -e` against a genuinely empty database.
-# Host/user/db are hardcoded, not $DB_HOST-style: this container gets no env
-# from the chart, and envsubst blanks any $VARNAME with no matching CI secret.
-dbPreSetupInitContainer:
-  - name: ensure-schema-migrations
-    image: "ghcr.io/$REPO_LOWER/web:$TAG"
-    command:
-      - sh
-      - -c
-      - PGPASSWORD=$DB_PASSWORD psql -h postgres-18-pooler.postgres.svc.cluster.local -p 5432 -U postgres utk_knapsack_dev -c "CREATE TABLE IF NOT EXISTS schema_migrations (version character varying(255) NOT NULL PRIMARY KEY);"
+# The db-setup Job in extraDeploy runs migrations and seeds once per deploy, not in every web pod.
+skipDbMigrateSeed: true
 
 brandingVolume:
   storageClass: aws-efs
@@ -605,6 +599,56 @@ extraDeploy:
         matchLabels:
           app.kubernetes.io/name: hyrax-worker
           app.kubernetes.io/instance: '{{ .Release.Name }}'
+  # Migrations, seeds and the Solr configset run once per deploy, before the new pods roll out.
+  # post-install, not pre-install: the env ConfigMap and Secret don't exist yet during a first install's pre-install hooks.
+  - |-
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: {{ include "hyrax.fullname" . }}-db-setup
+      labels:
+        {{- include "hyrax.labels" . | nindent 4 }}
+      annotations:
+        helm.sh/hook: post-install,pre-upgrade
+        helm.sh/hook-delete-policy: before-hook-creation
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          annotations:
+            {{- toYaml .Values.podAnnotations | nindent 8 }}
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 8 }}
+          {{- end }}
+          serviceAccountName: {{ include "hyrax.serviceAccountName" . }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 8 }}
+          containers:
+            - name: db-setup
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              envFrom:
+                - configMapRef:
+                    name: {{ include "hyrax.fullname" . }}-env
+                - secretRef:
+                    name: {{ include "hyrax.fullname" . }}
+              env:
+                {{- toYaml .Values.extraEnvVars | nindent 12 }}
+              # db-migrate-seed.sh reads schema_migrations before db:create, so an empty database needs the table first.
+              command:
+                - sh
+                - -c
+                - >
+                  PGPASSWORD="${DOLLAR}DB_PASSWORD" psql -h "${DOLLAR}DB_HOST" -U "${DOLLAR}DB_USER" "${DOLLAR}DB_NAME"
+                  -c "CREATE TABLE IF NOT EXISTS schema_migrations (version character varying(255) NOT NULL PRIMARY KEY);" &&
+                  db-migrate-seed.sh &&
+                  solrcloud-upload-configset.sh /app/samvera/solr/conf &&
+                  solrcloud-assign-configset.sh
+              resources:
+                {{- toYaml .Values.resources | nindent 12 }}
 
 embargoRelease:
   enabled: false
@@ -649,19 +693,6 @@ solr:
 # The default loadSolrConfigSet hardcodes the path to the Solr configset, and doesn't allow for overrides
 # Since this application is using Solr 9, it needs to use an updated Solr configset at the knapsack path
 loadSolrConfigSet: false
-# Unlike extraEnvVars, extraInitContainers is rendered with plain toYaml (not the chart's templating
-# helper), so {{ }} expressions here get written to the manifest as literal text - use resolved values.
-extraInitContainers:
-  - name: load-solr-config
-    image: "ghcr.io/$REPO_LOWER/web:$TAG"
-    imagePullPolicy: IfNotPresent
-    env: *envVars
-    command:
-      - sh
-      - -c
-      - >
-        solrcloud-upload-configset.sh /app/samvera/solr/conf &&
-        solrcloud-assign-configset.sh
 fits:
   enabled: true
   servicePort: 8080
