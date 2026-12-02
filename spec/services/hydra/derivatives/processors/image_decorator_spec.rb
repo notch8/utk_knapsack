@@ -31,6 +31,76 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
   end
 
+  context 'when a JP2 is much larger than the thumbnail' do
+    let(:thumbnail) { { label: :thumbnail, format: 'jpg', size: '50x40>', layer: 0 } }
+
+    before { allow(Open3).to receive(:capture2e).and_call_original }
+
+    it 'decodes a reduced resolution level under the decoder limits' do
+      width, height = thumbnail_dimensions_for(jp2)
+
+      expect(Open3).to have_received(:capture2e)
+        .with('opj_decompress', '-i', jp2, '-o', kind_of(String), '-r', '2', **described_class::JP2_DECODER_LIMITS)
+      expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
+    end
+
+    it 'raises instead of decoding the full image when opj_decompress fails' do
+      status = instance_double(Process::Status, success?: false, to_s: 'pid 1 exit 1')
+      allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(["[ERROR] bad codestream\n", status])
+      allow(MiniMagick::Image).to receive(:open).and_call_original
+
+      expect { thumbnail_dimensions_for(jp2) }.to raise_error(described_class::Jp2DecodeError, /bad codestream/)
+      expect(MiniMagick::Image).not_to have_received(:open).with(jp2)
+    end
+
+    it 'decodes the full image when the JP2 header has no usable size' do
+      dump = "x0=0, y0=0\nx1=0, y1=0\nnumresolutions=4\n"
+      allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
+
+      width, height = thumbnail_dimensions_for(jp2)
+
+      expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
+      expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
+    end
+  end
+
+  describe 'choosing a resolution level' do
+    # [description, resize geometry, [x0, y0, x1, y1, resolutions], level]
+    [
+      ['a 27 MP scan', '200x150>', [0, 0, 6000, 4470, 6], 3],
+      ['a wide scroll', '200x150>', [0, 0, 100_000, 500, 8], 7],
+      ['a wide scroll with few levels', '200x150>', [0, 0, 100_000, 500, 6], 5],
+      ['a tall scroll whose output is 1px wide', '200x150>', [0, 0, 500, 100_000, 10], 8],
+      ['an image exactly 2x the output', '200x150', [0, 0, 800, 600, 4], 1],
+      ['an image under 2x the output', '201x151', [0, 0, 800, 600, 4], nil],
+      ['an image offset on its grid', '200x150', [1, 1, 801, 601, 4], 1],
+      ['a height-only geometry', 'x150', [0, 0, 6000, 4470, 6], 3],
+      ['a width-only geometry', '200', [0, 0, 6000, 4470, 6], 3],
+      ['an enlarging geometry', '8000x8000>', [0, 0, 6000, 4470, 6], nil],
+      ['a percentage', '50%', [0, 0, 6000, 4470, 6], nil],
+      ['a forced size', '200x150!', [0, 0, 6000, 4470, 6], nil],
+      ['a fill', '200x150^', [0, 0, 6000, 4470, 6], nil],
+      ['an area', '@40000', [0, 0, 6000, 4470, 6], nil],
+      ['an offset', '200x150+10+10', [0, 0, 6000, 4470, 6], nil]
+    ].each do |description, geometry, (x0, y0, x1, y1, resolutions), level|
+      it "picks #{level.inspect} for #{description} (#{geometry})" do
+        dump = "x0=#{x0}, y0=#{y0}\nx1=#{x1}, y1=#{y1}\nnumresolutions=#{resolutions}\n"
+        allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
+
+        expect(Hydra::Derivatives::Processors::Image.new(jp2, size: geometry).send(:jp2_reduction_level)).to eq level
+      end
+    end
+  end
+
+  it 'decodes a JP2 too small to reduce in full' do
+    allow(Open3).to receive(:capture2e).and_call_original
+    small = HykuKnapsack::Engine.root.join('spec', 'fixtures', 'images', 'page.jp2').to_s
+
+    thumbnail_dimensions_for(small)
+
+    expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
+  end
+
   it 'makes a TIFF thumbnail at the configured size when garbage collection runs mid-conversion' do
     Dir.mktmpdir do |dir|
       tiff = File.join(dir, 'image.tif')

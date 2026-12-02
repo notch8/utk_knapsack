@@ -8,7 +8,7 @@ resources:
     cpu: "1250m"
   requests:
     memory: "2Gi"
-    cpu: "250m"
+    cpu: "1000m"
 
 # Chart default path "/" does a full Solr+DB-backed page render - too slow/heavy for a health check. /healthz (okcomputer, mounted by Hyrax's own config/initializers/1_healthz.rb) is cheap and dependency-free. Same config as utk-hyku production.
 startupProbe:
@@ -35,13 +35,19 @@ podAnnotations:
   project: utk-knapsack
   environment: production
 
-# Prefer spreading web replicas across AZs; the default nodegroup spans all 3 but nothing does this automatically.
+# Prefer spreading web replicas across AZs, then across nodes once every AZ has one; the default nodegroup spans all 3 but nothing does this automatically.
 affinity:
   podAntiAffinity:
     preferredDuringSchedulingIgnoredDuringExecution:
       - weight: 100
         podAffinityTerm:
           topologyKey: topology.kubernetes.io/zone
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: hyrax
+      - weight: 50
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: hyrax
@@ -88,6 +94,14 @@ extraVolumeMounts: &volMounts
   - name: uploads
     mountPath: /app/samvera/hyrax-webapp/storage/files
     subPath: storage-files
+  - name: tmp
+    mountPath: /tmp
+
+# Capped so runaway temp files evict this web pod instead of filling the node's disk.
+extraVolumes:
+  - name: tmp
+    emptyDir:
+      sizeLimit: 20Gi
 
 ingress:
   enabled: true
@@ -173,7 +187,7 @@ extraEnvVars: &envVars
   - name: GOOGLE_ACCOUNT_JSON
     value: $GOOGLE_ACCOUNT_JSON
   - name: GOOD_JOB_MAX_THREADS
-    value: "5"
+    value: "2"
   # ImageMagick/libvips size thread pools from the node's cores, not the pod's CPU limit; unset, concurrent derivative jobs throttle each other.
   - name: MAGICK_THREAD_LIMIT
     value: "1"
@@ -306,6 +320,9 @@ worker:
   autoscaling:
     enabled: false
   extraVolumeMounts: *volMounts
+  extraVolumes:
+    - name: tmp
+      emptyDir: {}
   extraEnvVars: *envVars
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
@@ -332,7 +349,7 @@ podSecurityContext:
   fsGroupChangePolicy: "OnRootMismatch"
 
 # Chart 4.1.0 has v2 HPAs for web and worker; FITS has none, so its HPA is in extraDeploy below.
-# Utilization is % of the CPU request (web 250m, worker 1250m): web 200% = 500m avg, worker 100% = 1250m avg.
+# Web requests 1000m: single-process Puma (GVL) tops out near one core, so a lower request packs web pods onto busy nodes.
 # The worker request tracks busy use (~1.2 cores/pod during imports, ~3Gi memory; a 7d p95 averages in idle) so
 # the scheduler spreads workers and cluster-autoscaler adds nodes; a lower request packs them onto the web nodes unnoticed.
 # The chart still hardcodes `replicas:` on the fits Deployment, so each deploy resets it to 1
@@ -364,7 +381,7 @@ extraDeploy:
         - parameter: password
           name: '{{ include "hyrax.fullname" . }}'
           key: DB_PASSWORD
-  # Jobs queued or running, excluding `auxiliary` (own worker); one replica per GOOD_JOB_MAX_THREADS (5) jobs.
+  # Jobs queued or running, excluding `auxiliary` (own worker); one replica per GOOD_JOB_MAX_THREADS (2) jobs.
   - apiVersion: keda.sh/v1alpha1
     kind: ScaledObject
     metadata:
@@ -386,13 +403,15 @@ extraDeploy:
                   periodSeconds: 300
       triggers:
         - type: postgresql
+          # Cache the count for pollingInterval; uncached, the HPA re-runs the query every ~15s.
+          useCachedMetrics: true
           metadata:
             host: postgres-18-pooler.postgres.svc.cluster.local
             port: "5432"
             userName: postgres
             dbName: utk_knapsack_production
             sslmode: require
-            targetQueryValue: "5"
+            targetQueryValue: "2"
             query: >-
               SELECT count(*) FROM good_jobs
               WHERE finished_at IS NULL
@@ -437,7 +456,7 @@ extraDeploy:
               AND queue_name = 'auxiliary'
           authenticationRef:
             name: '{{ include "hyrax.fullname" . }}-good-job-db'
-  # Scales on Puma thread saturation (leading) or any backlog (already queueing); KEDA takes the larger.
+  # Scales on Puma thread saturation (leading) or sustained backlog (1m average, 5 per pod); KEDA takes the larger.
   - apiVersion: keda.sh/v1alpha1
     kind: ScaledObject
     metadata:
@@ -445,9 +464,8 @@ extraDeploy:
     spec:
       scaleTargetRef:
         name: '{{ include "hyrax.fullname" . }}'
-      minReplicaCount: 2
-      maxReplicaCount: 6
-      pollingInterval: 15
+      minReplicaCount: 3
+      maxReplicaCount: 10
       fallback:
         failureThreshold: 3
         replicas: 4
@@ -475,9 +493,10 @@ extraDeploy:
           metricType: AverageValue
           metadata:
             serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
-            threshold: "1"
+            # Averaged over 1m at 5 per pod, so a backlog that clears in seconds doesn't add pods.
+            threshold: "5"
             query: >-
-              sum(puma_backlog{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"})
+              sum(avg_over_time(puma_backlog{namespace="{{ .Release.Namespace }}",pod=~"{{ include "hyrax.fullname" . }}-[a-z0-9]+-[a-z0-9]+"}[1m]))
   - apiVersion: monitoring.coreos.com/v1
     kind: PodMonitor
     metadata:
@@ -604,6 +623,8 @@ extraDeploy:
             - name: uploads
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
+            - name: tmp
+              emptyDir: {}
   - apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
     metadata:
@@ -660,6 +681,17 @@ postgresql:
   pool: 10
 redis:
   master:
+    # Keeps cluster-autoscaler scale-downs from evicting Redis; the lasting fix is notch8/notch8-ops#864.
+    podAnnotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    # Solr's nodegroup isn't autoscaled; this Redis volume is in us-east-2c, where there's a Solr node.
+    nodeSelector:
+      workload: solr
+    tolerations:
+      - key: workload
+        operator: Equal
+        value: solr
+        effect: NoSchedule
     resources:
       limits:
         memory: "512Mi"
@@ -719,6 +751,10 @@ externalSolrPassword: $SOLR_ADMIN_PASSWORD
 
 nginx:
   enabled: true
+  # nginx.upstream comes from the notch8/hyrax overlay in bin/helm_deploy (samvera/hyrax#7771).
+  upstream:
+    leastConn: true
+    resolver: kube-dns.kube-system.svc.cluster.local valid=10s
   service:
     type: ClusterIP
   image:

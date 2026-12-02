@@ -153,6 +153,43 @@ RSpec.describe Hyrax::DownloadsController, type: :controller do
     end
   end
 
+  context 'with a full download of a public file' do
+    let(:fixture) { Hyrax::Engine.root.join('spec/fixtures/image.png') }
+    let(:file_set) do
+      allow(Hyrax).to receive(:storage_adapter).and_return(Valkyrie::StorageAdapter.find(:test_disk))
+      FactoryBot.valkyrie_create(:hyrax_file_set, :public, :with_files, ios: [File.open(fixture)])
+    end
+
+    context 'when the file is streamed from storage' do
+      let(:stream_file) { Valkyrie::StorageAdapter::StreamFile.new(id: 'shrine://fs/abc', io: File.open(fixture, 'rb')) }
+
+      it 'deletes the tmpdir copy when the server closes the body' do
+        file_set
+        allow(Valkyrie::StorageAdapter).to receive(:find_by).and_return(stream_file)
+        get :show, params: { id: file_set.id.to_s }
+        copy = stream_file.disk_path.to_s
+
+        expect(response).to be_successful
+        expect(response.stream.to_path.to_s).to eq copy
+        expect(File).to exist(copy)
+
+        response.stream.close
+        expect(File).not_to exist(copy)
+      end
+    end
+
+    context 'when the file is on disk storage' do
+      it 'leaves the stored file alone' do
+        stored = Hyrax.custom_queries.find_files(file_set:).first.file.disk_path.to_s
+        get :show, params: { id: file_set.id.to_s }
+
+        expect(response).to be_successful
+        response.stream.close if response.stream.respond_to?(:close)
+        expect(File).to exist(stored)
+      end
+    end
+  end
+
   describe 'a Range request for a file in S3' do
     let(:ranged) { StringIO.new('ranged') }
     let(:object) do
