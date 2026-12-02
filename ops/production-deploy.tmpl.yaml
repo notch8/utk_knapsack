@@ -322,7 +322,8 @@ worker:
   extraVolumeMounts: *volMounts
   extraVolumes:
     - name: tmp
-      emptyDir: {}
+      emptyDir:
+        sizeLimit: 20Gi
   extraEnvVars: *envVars
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
@@ -624,7 +625,8 @@ extraDeploy:
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
             - name: tmp
-              emptyDir: {}
+              emptyDir:
+                sizeLimit: 20Gi
   - apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
     metadata:
