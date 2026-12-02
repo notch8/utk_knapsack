@@ -14,12 +14,16 @@ module IiifPrint
       # Same grayscale and 1px blur as ocr_preprocess_options; on a 192 MP JP2 it took 2.4s and +455 MiB vs ImageMagick's 121s and +2 GiB.
       def preprocess_image
         tool = IiifPrint::ImageTool.new(@path)
-        return if tool.metadata[:color] == 'monochrome' && tool.metadata[:content_type] != 'image/jp2'
+        return if tool.metadata[:color] == 'monochrome' && !jp2?(tool)
 
-        @path = vips_gray_and_blur(jp2: tool.metadata[:content_type] == 'image/jp2')
+        @path = vips_gray_and_blur(jp2: jp2?(tool))
       rescue PreprocessError, SystemCallError => e
         Rails.logger.warn("[PageOCR] libvips preprocessing failed, using ImageMagick: #{e.message}")
         super
+      end
+
+      def jp2?(tool)
+        tool.metadata[:content_type] == 'image/jp2'
       end
 
       def vips_gray_and_blur(jp2:)
