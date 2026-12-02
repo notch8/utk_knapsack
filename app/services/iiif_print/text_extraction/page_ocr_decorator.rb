@@ -3,7 +3,7 @@
 require 'open3'
 
 # OVERRIDE IiifPrint 3.3.0 IiifPrint::TextExtraction::PageOCR#preprocess_image: grays and blurs the OCR input with libvips instead of ImageMagick.
-#   Keep: not fixed upstream.
+#   Remove once notch8/iiif_print#438 is released, and set IiifPrint.config.ocr_preprocess_vips_blur_sigma = 1 instead.
 module IiifPrint
   module TextExtraction
     module PageOcrDecorator
