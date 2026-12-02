@@ -187,7 +187,7 @@ extraEnvVars: &envVars
   - name: GOOGLE_ACCOUNT_JSON
     value: $GOOGLE_ACCOUNT_JSON
   - name: GOOD_JOB_MAX_THREADS
-    value: "5"
+    value: "2"
   # ImageMagick/libvips size thread pools from the node's cores, not the pod's CPU limit; unset, concurrent derivative jobs throttle each other.
   - name: MAGICK_THREAD_LIMIT
     value: "1"
@@ -381,7 +381,7 @@ extraDeploy:
         - parameter: password
           name: '{{ include "hyrax.fullname" . }}'
           key: DB_PASSWORD
-  # Jobs queued or running, excluding `auxiliary` (own worker); one replica per GOOD_JOB_MAX_THREADS (5) jobs.
+  # Jobs queued or running, excluding `auxiliary` (own worker); one replica per GOOD_JOB_MAX_THREADS (2) jobs.
   - apiVersion: keda.sh/v1alpha1
     kind: ScaledObject
     metadata:
@@ -411,7 +411,7 @@ extraDeploy:
             userName: postgres
             dbName: utk_knapsack_production
             sslmode: require
-            targetQueryValue: "5"
+            targetQueryValue: "2"
             query: >-
               SELECT count(*) FROM good_jobs
               WHERE finished_at IS NULL
