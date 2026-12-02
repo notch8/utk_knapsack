@@ -2,7 +2,7 @@
 
 require 'rails_helper'
 
-RSpec.describe IiifPrint::TextExtraction::PageOCRDecorator do
+RSpec.describe IiifPrint::TextExtraction::PageOcrDecorator do
   let(:jp2) { HykuKnapsack::Engine.root.join('spec', 'fixtures', 'images', 'page.jp2').to_s }
 
   def preprocessed_path(path)

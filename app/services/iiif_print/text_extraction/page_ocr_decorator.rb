@@ -6,7 +6,7 @@ require 'open3'
 #   Keep: not fixed upstream.
 module IiifPrint
   module TextExtraction
-    module PageOCRDecorator
+    module PageOcrDecorator
       class PreprocessError < StandardError; end
 
       private
@@ -41,4 +41,4 @@ module IiifPrint
   end
 end
 
-IiifPrint::TextExtraction::PageOCR.prepend(IiifPrint::TextExtraction::PageOCRDecorator)
+IiifPrint::TextExtraction::PageOCR.prepend(IiifPrint::TextExtraction::PageOcrDecorator)
