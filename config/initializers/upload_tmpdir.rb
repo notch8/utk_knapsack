@@ -50,7 +50,8 @@ if ENV['UPLOAD_TMPDIR'].present?
   FileUtils.mkdir_p(HykuKnapsack::UploadTmpdir.dir, mode: 0o700)
   HykuKnapsack::UploadTmpdir.sweep
 
-  require 'puma/client'
+  require 'puma'
+  require 'puma/server'
   # Puma::Client calls `Tempfile.create`, which resolves to this constant before ::Tempfile.
   Puma::Client.const_set(:Tempfile, HykuKnapsack::UploadTmpdir::PumaTempfile) unless Puma::Client.const_defined?(:Tempfile, false)
 

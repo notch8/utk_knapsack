@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
-require 'puma/client'
+require 'puma'
+require 'puma/server'
 
 RSpec.describe 'config/initializers/upload_tmpdir.rb' do
   let(:initializer) { HykuKnapsack::Engine.root.join('config', 'initializers', 'upload_tmpdir.rb') }
@@ -36,13 +37,15 @@ RSpec.describe 'config/initializers/upload_tmpdir.rb' do
 
     it 'buffers Puma request bodies there' do
       load initializer
-      client = Puma::Client.new(StringIO.new)
+      reader, writer = IO.pipe
+      client = Puma::Client.new(reader)
       client.instance_variable_set(:@env, {})
       client.send(:setup_chunked_body, '')
 
       expect(File.dirname(client.body.path)).to eq upload_tmpdir
     ensure
       client&.body&.close
+      [reader, writer].compact.each(&:close)
     end
 
     it 'writes multipart file parts there' do
