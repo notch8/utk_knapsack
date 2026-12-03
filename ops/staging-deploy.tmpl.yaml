@@ -9,6 +9,7 @@ resources:
   requests:
     memory: "2Gi"
     cpu: "250m"
+    ephemeral-storage: "1Gi"
 
 # Chart default path "/" does a full Solr+DB-backed page render - too slow/heavy for a health check. /healthz (okcomputer, mounted by Hyrax's own config/initializers/1_healthz.rb) is cheap and dependency-free. Same config as utk-hyku production.
 startupProbe:
@@ -90,6 +91,10 @@ extraVolumeMounts: &volMounts
     subPath: storage-files
   - name: tmp
     mountPath: /tmp
+  # Request uploads, kept off the capped /tmp by config/initializers/upload_tmpdir.rb.
+  - name: uploads
+    mountPath: /app/samvera/upload_tmp
+    subPath: upload-tmp
 
 # Capped so runaway temp files evict this web pod instead of filling the node's disk.
 extraVolumes:
@@ -269,6 +274,8 @@ extraEnvVars: &envVars
     value: user@example.com
   - name: TEST_USER_PASSWORD
     value: $TEST_USER_PASSWORD
+  - name: UPLOAD_TMPDIR
+    value: /app/samvera/upload_tmp
   - name: VALKYRIE_ID_TYPE
     value: string
 
@@ -284,6 +291,7 @@ worker:
     requests:
       memory: "3Gi"
       cpu: "100m"
+      ephemeral-storage: "1Gi"
   replicaCount: 1
   # Scaled on GoodJob queue depth by the KEDA ScaledObject in extraDeploy below.
   autoscaling:
@@ -291,7 +299,8 @@ worker:
   extraVolumeMounts: *volMounts
   extraVolumes:
     - name: tmp
-      emptyDir: {}
+      emptyDir:
+        sizeLimit: 20Gi
   extraEnvVars: *envVars
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
@@ -335,6 +344,7 @@ workerAuxiliary:
     requests:
       memory: "1Gi"
       cpu: "100m"
+      ephemeral-storage: "1Gi"
 
 extraDeploy:
   # KEDA (installed per cluster by notch8-ops) owns the web and worker HPAs.
@@ -565,7 +575,8 @@ extraDeploy:
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
             - name: tmp
-              emptyDir: {}
+              emptyDir:
+                sizeLimit: 20Gi
   - apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
     metadata:
