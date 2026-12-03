@@ -38,4 +38,21 @@ RSpec.describe IiifPrint::ImageToolDecorator do
     expect { tool.convert(File.join(Dir.tmpdir, 'never.tif')) }.to raise_error(RuntimeError, 'convert failed')
     expect(File).not_to exist(File.dirname(intermediates.sole))
   end
+
+  it 'leaves the intermediate to a convert that passes its own directory' do
+    upstream = Class.new do
+      def convert(_destination)
+        Dir.mktmpdir { |dir| jp2_to_tiff('page.jp2', dir) }
+      end
+
+      private
+
+      def jp2_to_tiff(_source, dir)
+        File.join(dir, 'intermediate.tif')
+      end
+    end
+    upstream.prepend(described_class)
+
+    expect(upstream.new.convert('page.tif')).to end_with('/intermediate.tif')
+  end
 end

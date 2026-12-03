@@ -5,7 +5,7 @@
 module IiifPrint
   module TextExtraction
     module PageOcrCleanupDecorator
-      def run_ocr
+      def run_ocr(*)
         @hocr_path = super
       end
 

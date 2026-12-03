@@ -57,4 +57,23 @@ RSpec.describe IiifPrint::TextExtraction::PageOcrCleanupDecorator do
     expect(scratch.size).to eq 2
     expect(scratch).to all(satisfy { |dir| !File.exist?(dir) })
   end
+
+  it 'passes a directory from load_words through to run_ocr' do
+    upstream = Class.new do
+      attr_accessor :path
+
+      def load_words
+        Dir.mktmpdir { |dir| run_ocr(dir) }
+      end
+
+      def run_ocr(dir)
+        File.join(dir, 'output_html.hocr')
+      end
+
+      def identify; end
+    end
+    upstream.prepend(described_class)
+
+    expect { upstream.new.load_words }.not_to raise_error
+  end
 end

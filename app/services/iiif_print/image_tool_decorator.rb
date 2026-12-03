@@ -13,7 +13,10 @@ module IiifPrint
 
     private
 
-    def jp2_to_tiff(source)
+    # A dir passed in belongs to a caller that deletes it itself.
+    def jp2_to_tiff(source, dir = nil)
+      return super if dir
+
       @jp2_intermediate_dir = Dir.mktmpdir
       intermediate_path = File.join(@jp2_intermediate_dir, 'intermediate.tif')
       `opj_decompress -i #{source} -o #{intermediate_path}`
