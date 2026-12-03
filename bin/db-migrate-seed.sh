@@ -1,7 +1,6 @@
 #!/usr/bin/env ruby
 
 require 'open3'
-require 'bundler'
 DIR = File.dirname(__FILE__)
 
 def service_wait(address)
@@ -26,20 +25,12 @@ rescue
   []
 end
 
-def bundled_migrations
-  migration_list = Bundler.load.specs.inject([]) do |arr, spec|
-    if Dir.glob("#{spec.full_gem_path}/lib/*/engine.rb").any?
-      migrations = Dir.glob("#{spec.full_gem_path}/db/migrate/*")
-      migrations.each do |migration_path|
-        arr.push(File.basename(migration_path).split('_').first)
-      end
-    end
-    arr
+# Hyku's and the knapsack's only: gem engine migrations are copied into db/migrate under new
+# versions, so their original versions never reach schema_migrations.
+def app_migrations
+  (Dir.glob('db/migrate/*.rb') + Dir.glob('../db/migrate/*.rb')).map do |migration_path|
+    File.basename(migration_path).split('_').first
   end
-  (Dir.glob('db/migrate/*.rb') + Dir.glob('../db/migrate/*.rb')).each do |migration_path|
-    migration_list.push(File.basename(migration_path).split('_').first)
-  end
-  migration_list
 end
 
 begin
@@ -63,7 +54,7 @@ begin
   migrations_run_query = "PGPASSWORD=#{db_password} psql -h #{db_host} -U #{db_user} #{db_name} -t -c \"SELECT version FROM schema_migrations ORDER BY schema_migrations\""
   migrations_run = migrations_list(migrations_run_query)
 
-  migrations_fs = bundled_migrations
+  migrations_fs = app_migrations
 
   if (migrations_fs - migrations_run).size > 0
     run_command('bundle exec rails db:create')
