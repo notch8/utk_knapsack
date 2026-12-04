@@ -97,6 +97,9 @@ extraEnvVars: |-
     value: "true"
   - name: BUNDLE_LOCAL__HYKU_KNAPSACK
     value: /app/samvera
+  # Characterize through the FITS servlet pods rather than the FITS copy in the app image.
+  - name: CH12N_TOOL
+    value: fits_servlet
   - name: CLIENT_ADMIN_USER_EMAIL
     value: $CLIENT_ADMIN_USER_EMAIL
   - name: CLIENT_ADMIN_USER_PASSWORD
@@ -170,8 +173,6 @@ extraEnvVars: |-
     value: good_job
   - name: HYRAX_ANALYTICS
     value: "false"
-  - name: HYRAX_FITS_PATH
-    value: /app/fits/fits.sh
   - name: HYRAX_FLEXIBLE
     value: "true"
   - name: HYRAX_REDIRECTS_ENABLED
@@ -649,6 +650,9 @@ fits:
   enabled: true
   servicePort: 8080
   subPath: /fits
+  # The fits chart (0.2.0) reads only this for its probes; the JVM takes ~90s to start at 250m CPU, past the default 15s delay plus 30s of liveness failures.
+  healthCheck:
+    initialDelay: 120
 externalPostgresql:
   host: postgres-18-pooler.postgres.svc.cluster.local
   username: postgres
