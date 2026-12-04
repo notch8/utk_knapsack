@@ -33,6 +33,9 @@ module IiifPrint
         run('vips', 'colourspace', source, File.join(dir, 'gray.v'), 'b-w')
         run('vips', 'gaussblur', File.join(dir, 'gray.v'), File.join(dir, 'ocr-interim.tif'), '1')
         File.join(dir, 'ocr-interim.tif')
+      rescue PreprocessError, SystemCallError
+        FileUtils.rm_rf(dir) if dir
+        raise
       ensure
         FileUtils.rm_f([File.join(dir, 'intermediate.tif'), File.join(dir, 'gray.v')]) if dir
       end

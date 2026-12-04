@@ -39,4 +39,15 @@ RSpec.describe IiifPrint::TextExtraction::PageOcrDecorator do
 
     expect(preprocessed_path(jp2)).to end_with('monochrome-interim.tif')
   end
+
+  it 'deletes its scratch directory when libvips fails' do
+    allow(Open3).to receive(:capture2e).with('vips', any_args).and_return(['vips: error', instance_double(Process::Status, success?: false, to_s: 'exit 1')])
+    scratch = []
+    allow(Dir).to receive(:mktmpdir).and_wrap_original { |original, *args| original.call(*args).tap { |dir| scratch << dir } }
+
+    preprocessed_path(jp2)
+
+    expect(scratch.first).not_to be_nil
+    expect(File).not_to exist(scratch.first)
+  end
 end
