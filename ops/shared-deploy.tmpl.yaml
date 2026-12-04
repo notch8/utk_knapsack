@@ -228,7 +228,7 @@ extraEnvVars: |-
   - name: SMTP_STARTTLS
     value: {{ .Values.knapsack.smtp.starttls | quote }}
   - name: SMTP_PASSWORD
-    value: $SMTP_PASSWORD
+    value: {{ .Values.knapsack.smtp.password | default "$SMTP_PASSWORD" | quote }}
   - name: SOLR_ADMIN_PASSWORD
     value: $SOLR_ADMIN_PASSWORD
   - name: SOLR_ADMIN_USER
