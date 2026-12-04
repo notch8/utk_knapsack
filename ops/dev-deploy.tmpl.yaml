@@ -137,12 +137,6 @@ fits:
     requests:
       memory: "1Gi"
       cpu: "250m"
-  livenessProbe:
-    initialDelaySeconds: 60
-    failureThreshold: 6
-  readinessProbe:
-    initialDelaySeconds: 60
-    failureThreshold: 6
 
 redis:
   master:
