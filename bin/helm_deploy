@@ -9,7 +9,7 @@
 # DEPLOY_TAG: name of of the tag you want to deploy for deploy image. eg: "latest" or "v3.0.1" or "f123asdf1". Defaults to latest
 # WORKER_TAG: name of of the tag you want to deploy for deploy image. eg: "latest" or "v3.0.1" or "f123asdf1". Defaults to DEPLOY_TAG
 # HELM_EXTRA_ARGS: any additional arguments you'd like passed to helm upgrade directly. can be blank.
-# HELM_TEMPLATE_ONLY: "true" renders and checks the manifests without deploying.
+# HELM_LINT_ONLY: "true" lints the chart with these values without deploying.
 
 if [ -z "$1" ] || [ -z "$2" ]
 then
@@ -36,10 +36,11 @@ fi
 helm pull --untar oci://ghcr.io/samvera/charts/hyrax --version $CHART_VERSION
 
 # TEMPORARY: 4.1.2 can't omit `replicas` for an external autoscaler (samvera/hyrax#7749) or balance nginx
-# across web pods (samvera/hyrax#7771). Overlay those files from notch8/hyrax (4.1.2 plus both); drop once released.
-for file in templates/deployment.yaml templates/deployment-worker.yaml templates/service.yaml files/nginx/server-block.conf; do
+# across web pods (samvera/hyrax#7771), and its extraDeploy separators fail helm lint (samvera/hyrax#7793).
+# Overlay those files from notch8/hyrax (4.1.2 plus all three); drop once released.
+for file in templates/deployment.yaml templates/deployment-worker.yaml templates/service.yaml templates/extra-list.yaml files/nginx/server-block.conf; do
     curl -fsS -o "hyrax/$file" \
-        "https://raw.githubusercontent.com/notch8/hyrax/42b7c66328adab8368abcfe88154b89a951ac858/chart/hyrax/$file"
+        "https://raw.githubusercontent.com/notch8/hyrax/c3dfab3926f563c9affa3ed11dba47cb6336241f/chart/hyrax/$file"
 done
 
 helm repo update
@@ -53,21 +54,8 @@ set -- \
     $HELM_EXTRA_ARGS \
     --namespace="$namespace"
 
-# Helm accepts a mangled document (e.g. `---apiVersion:` after an empty extraDeploy item) and the deploy fails later, so check the render first.
-helm template "$release_name" hyrax "$@" > rendered-manifests.yaml || exit 1
-awk '
-    function check() { if (content && !(api && kind)) { print "Rendered document starting at line " start " has no top-level apiVersion/kind"; bad = 1 } }
-    /^---/ { check(); content = api = kind = 0; start = NR + 1; if ($0 != "---") { print "Malformed document separator at line " NR ": " $0; bad = 1 }; next }
-    /^apiVersion:/ { api = 1 }
-    /^kind:/ { kind = 1 }
-    !/^[[:space:]]*(#|$)/ { content = 1 }
-    END { check(); exit bad }
-' rendered-manifests.yaml || { echo "Rendered manifests are malformed; see rendered-manifests.yaml"; exit 1; }
-
-if [ "$HELM_TEMPLATE_ONLY" = "true" ]; then
-    echo "Rendered manifests look valid; skipping helm upgrade (HELM_TEMPLATE_ONLY)."
-    exit 0
-fi
+helm lint hyrax "$@" || exit 1
+[ "$HELM_LINT_ONLY" = "true" ] && exit 0
 
 helm upgrade \
     --install \

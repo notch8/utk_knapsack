@@ -1,7 +1,7 @@
 name: "Deploy Values"
 run-name: Render deploy values for ${{ github.ref_name }} by @${{ github.actor }}
 
-# Renders each environment's chart the way bin/helm_deploy does, without deploying, so template mistakes surface on the PR.
+# Lints the chart with each environment's values the way bin/helm_deploy does, without deploying, so template mistakes surface on the PR.
 on:
   pull_request:
     branches:
@@ -22,13 +22,13 @@ jobs:
         environment: [dev, staging, production]
     env:
       HELM_EXPERIMENTAL_OCI: 1
-      HELM_TEMPLATE_ONLY: "true"
+      HELM_LINT_ONLY: "true"
       HELM_EXTRA_ARGS: --values ops/${{ matrix.environment }}-deploy.yaml
       REPO_LOWER: notch8/utk_knapsack
       TAG: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
-      - name: Render ${{ matrix.environment }}
+      - name: Lint ${{ matrix.environment }}
         run: |
           DOLLAR=$ envsubst < ops/${{ matrix.environment }}-deploy.tmpl.yaml > ops/${{ matrix.environment }}-deploy.yaml
           ./bin/helm_deploy utk-knapsack-${{ matrix.environment }} utk-knapsack-${{ matrix.environment }}

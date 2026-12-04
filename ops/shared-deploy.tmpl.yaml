@@ -450,9 +450,8 @@ extraDeploy:
         - port: http
           path: /monitoring/metrics
           interval: 15s
-  # Never empty: the chart's extraDeploy loop mangles the next document after an empty item.
+  # Extra hostnames for this environment, served by the same nginx.
   - |-
-    # Extra hostnames for this environment, served by the same nginx.
     {{- range .Values.knapsack.extraIngresses }}
     ---
     apiVersion: networking.k8s.io/v1
