@@ -1,0 +1,34 @@
+name: "Deploy Values"
+run-name: Render deploy values for ${{ github.ref_name }} by @${{ github.actor }}
+
+# Renders each environment's chart the way bin/helm_deploy does, without deploying, so template mistakes surface on the PR.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ops/**
+      - bin/helm_deploy
+      - .github/workflows/deploy-values.yaml
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    container: dtzar/helm-kubectl:3.9.4
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, staging, production]
+    env:
+      HELM_EXPERIMENTAL_OCI: 1
+      HELM_TEMPLATE_ONLY: "true"
+      HELM_EXTRA_ARGS: --values ops/${{ matrix.environment }}-deploy.yaml
+      REPO_LOWER: notch8/utk_knapsack
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render ${{ matrix.environment }}
+        run: |
+          DOLLAR=$ envsubst < ops/${{ matrix.environment }}-deploy.tmpl.yaml > ops/${{ matrix.environment }}-deploy.yaml
+          ./bin/helm_deploy utk-knapsack-${{ matrix.environment }} utk-knapsack-${{ matrix.environment }}

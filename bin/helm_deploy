@@ -9,6 +9,7 @@
 # DEPLOY_TAG: name of of the tag you want to deploy for deploy image. eg: "latest" or "v3.0.1" or "f123asdf1". Defaults to latest
 # WORKER_TAG: name of of the tag you want to deploy for deploy image. eg: "latest" or "v3.0.1" or "f123asdf1". Defaults to DEPLOY_TAG
 # HELM_EXTRA_ARGS: any additional arguments you'd like passed to helm upgrade directly. can be blank.
+# HELM_TEMPLATE_ONLY: "true" renders and checks the manifests without deploying.
 
 if [ -z "$1" ] || [ -z "$2" ]
 then
@@ -26,6 +27,12 @@ DEPLOY_TAG="${DEPLOY_TAG:-latest}"
 WORKER_TAG="${WORKER_TAG:-$DEPLOY_TAG}"
 echo $DEPLOY_TAG
 
+# Values common to every environment; HELM_EXTRA_ARGS' per-environment file comes later and wins.
+if [ -s ops/shared-deploy.tmpl.yaml ]; then
+    DOLLAR='$' envsubst < ops/shared-deploy.tmpl.yaml > ops/shared-deploy.yaml
+    SHARED_VALUES="--values ops/shared-deploy.yaml"
+fi
+
 helm pull --untar oci://ghcr.io/samvera/charts/hyrax --version $CHART_VERSION
 
 # TEMPORARY: 4.1.2 can't omit `replicas` for an external autoscaler (samvera/hyrax#7749) or balance nginx
@@ -37,16 +44,36 @@ done
 
 helm repo update
 
-helm upgrade \
-    --install \
-    --atomic \
-    --timeout 15m0s \
+set -- \
     --set image.repository="$DEPLOY_IMAGE" \
     --set image.tag="$DEPLOY_TAG" \
     --set worker.image.repository="$WORKER_IMAGE" \
     --set worker.image.tag="$DEPLOY_TAG" \
+    $SHARED_VALUES \
     $HELM_EXTRA_ARGS \
-    --namespace="$namespace" \
+    --namespace="$namespace"
+
+# Helm accepts a mangled document (e.g. `---apiVersion:` after an empty extraDeploy item) and the deploy fails later, so check the render first.
+helm template "$release_name" hyrax "$@" > rendered-manifests.yaml || exit 1
+awk '
+    function check() { if (content && !(api && kind)) { print "Rendered document starting at line " start " has no top-level apiVersion/kind"; bad = 1 } }
+    /^---/ { check(); content = api = kind = 0; start = NR + 1; if ($0 != "---") { print "Malformed document separator at line " NR ": " $0; bad = 1 }; next }
+    /^apiVersion:/ { api = 1 }
+    /^kind:/ { kind = 1 }
+    !/^[[:space:]]*(#|$)/ { content = 1 }
+    END { check(); exit bad }
+' rendered-manifests.yaml || { echo "Rendered manifests are malformed; see rendered-manifests.yaml"; exit 1; }
+
+if [ "$HELM_TEMPLATE_ONLY" = "true" ]; then
+    echo "Rendered manifests look valid; skipping helm upgrade (HELM_TEMPLATE_ONLY)."
+    exit 0
+fi
+
+helm upgrade \
+    --install \
+    --atomic \
+    --timeout 15m0s \
     --create-namespace \
     "$release_name" \
-    hyrax
+    hyrax \
+    "$@"
