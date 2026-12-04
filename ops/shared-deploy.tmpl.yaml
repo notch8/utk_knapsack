@@ -77,6 +77,10 @@ extraVolumeMounts: &volMounts
     subPath: storage-files
   - name: tmp
     mountPath: /tmp
+  # Request uploads, kept off the capped /tmp by config/initializers/upload_tmpdir.rb.
+  - name: uploads
+    mountPath: /app/samvera/upload_tmp
+    subPath: upload-tmp
 
 # Capped so runaway temp files evict this web pod instead of filling the node's disk.
 extraVolumes:
@@ -245,6 +249,8 @@ extraEnvVars: |-
     value: user@example.com
   - name: TEST_USER_PASSWORD
     value: $TEST_USER_PASSWORD
+  - name: UPLOAD_TMPDIR
+    value: /app/samvera/upload_tmp
   - name: VALKYRIE_ID_TYPE
     value: string
   {{- with .Values.knapsack.extraEnvVars }}
@@ -263,7 +269,8 @@ worker:
   extraVolumeMounts: *volMounts
   extraVolumes:
     - name: tmp
-      emptyDir: {}
+      emptyDir:
+        sizeLimit: 20Gi
   affinity:
     podAntiAffinity:
       preferredDuringSchedulingIgnoredDuringExecution:
@@ -562,7 +569,8 @@ extraDeploy:
               persistentVolumeClaim:
                 claimName: {{ template "hyrax.fullname" . }}-uploads
             - name: tmp
-              emptyDir: {}
+              emptyDir:
+                sizeLimit: 20Gi
   - |-
     apiVersion: autoscaling/v2
     kind: HorizontalPodAutoscaler
