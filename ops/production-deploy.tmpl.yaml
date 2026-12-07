@@ -6,6 +6,7 @@ knapsack:
   iiifHost: iiif-utk-production.notch8.cloud
   repositoryS3Bucket: utk-production-repository-production-559021623471
   initialAdminEmail: support@notch8.com
+  contactEmail: askdi@utk.edu
   solrCollectionReplicas: 3
   goodJobMaxThreads: 2
   smtp:
