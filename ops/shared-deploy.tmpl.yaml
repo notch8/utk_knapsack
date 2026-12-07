@@ -158,7 +158,7 @@ extraEnvVars: |-
   - name: HYKU_BULKRAX_ENABLED
     value: "true"
   - name: HYKU_CONTACT_EMAIL
-    value: support@notch8.com
+    value: {{ .Values.knapsack.contactEmail | default "support@notch8.com" | quote }}
   - name: HYKU_DEFAULT_HOST
     value: "%{tenant}.{{ .Values.knapsack.host }}"
   - name: HYKU_FILE_ACL
