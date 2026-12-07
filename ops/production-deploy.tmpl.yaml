@@ -176,8 +176,6 @@ fits:
     requests:
       memory: "1Gi"
       cpu: "250m"
-  healthCheck:
-    initialDelay: 60
 
 redis:
   master:
