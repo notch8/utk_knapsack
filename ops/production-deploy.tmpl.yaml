@@ -9,10 +9,11 @@ knapsack:
   solrCollectionReplicas: 3
   goodJobMaxThreads: 2
   smtp:
-    address: smtp.sendgrid.net
+    address: smtp.postmarkapp.com
     domain: notch8.cloud
     port: 587
-    userName: apikey
+    userName: "$SMTP_USER_NAME"
+    password: "$SMTP_USER_NAME"
     starttls: true
   # Env vars only production sets; appended to the shared extraEnvVars.
   extraEnvVars:
@@ -175,8 +176,6 @@ fits:
     requests:
       memory: "1Gi"
       cpu: "250m"
-  healthCheck:
-    initialDelay: 60
 
 redis:
   master:
