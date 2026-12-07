@@ -37,6 +37,7 @@ resources:
   requests:
     memory: "2Gi"
     cpu: "250m"
+    ephemeral-storage: "1Gi"
 
 podAnnotations:
   environment: staging
@@ -115,6 +116,7 @@ worker:
     requests:
       memory: "3Gi"
       cpu: "100m"
+      ephemeral-storage: "1Gi"
   # GOOD_JOB_QUEUES=-auxiliary; kept out of extraEnvVars so the auxiliary worker can set its own.
   extraEnvFrom:
     - configMapRef:
@@ -128,6 +130,7 @@ workerAuxiliary:
     requests:
       memory: "1Gi"
       cpu: "100m"
+      ephemeral-storage: "1Gi"
 
 fits:
   resources:

@@ -15,6 +15,7 @@ RSpec.describe HykuKnapsack::ValkyrieCreateDerivativesJobDecorator do
   let(:parent) { Pdf.new(id: 'work-1', title: ['parent']) }
   let(:persister) { instance_double(Valkyrie::Persistence::Postgres::Persister) }
   let(:index_adapter) { instance_double(Valkyrie::Indexing::Solr::IndexingAdapter, save: nil) }
+  let(:stored_file) { instance_double(Valkyrie::StorageAdapter::StreamFile, disk_path: '/tmp/x', close: nil) }
 
   before do
     allow(Hyrax.query_service).to receive(:find_by).with(id: 'fs-1').and_return(file_set)
@@ -25,15 +26,29 @@ RSpec.describe HykuKnapsack::ValkyrieCreateDerivativesJobDecorator do
     allow(Hyrax).to receive_messages(persister:, index_adapter:)
     allow(persister).to receive(:save) { |resource:| resource }
     allow(Hyrax.custom_queries).to receive(:find_file_metadata_by).with(id: 'fm-1').and_return(file_metadata)
-    allow(Hyrax.storage_adapter).to receive(:find_by).and_return(double(disk_path: '/tmp/x'))
+    allow(Hyrax.storage_adapter).to receive(:find_by).and_return(stored_file)
     allow(Hyrax::DerivativeService).to receive(:for).with(file_metadata).and_return(derivative_service)
-    job.perform('fs-1', 'fm-1')
+    perform_job
   end
+
+  let(:perform_job) { job.perform('fs-1', 'fm-1') }
 
   context 'with an intermediate file' do
     let(:rdf_type) { ['http://pcdm.org/use#IntermediateFile'] }
 
     it { expect(derivative_service).to have_received(:create_derivatives) }
+    it('closes the stored file, deleting its local copy') { expect(stored_file).to have_received(:close) }
+  end
+
+  context 'when creating the derivatives fails' do
+    let(:rdf_type) { ['http://pcdm.org/use#IntermediateFile'] }
+    let(:derivative_service) { double('derivative_service').tap { |service| allow(service).to receive(:create_derivatives).and_raise(RuntimeError, 'convert failed') } }
+    let(:perform_job) { nil }
+
+    it 'still closes the stored file and lets the error through' do
+      expect { job.perform('fs-1', 'fm-1') }.to raise_error(RuntimeError, 'convert failed')
+      expect(stored_file).to have_received(:close)
+    end
   end
 
   context 'with preservation and intermediate types' do

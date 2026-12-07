@@ -11,5 +11,5 @@
 # bulkrax release past this commit.
 override_gem "bulkrax", github: "samvera/bulkrax", ref: "acc18e45a95e05d9f3c030ddef0a84a71a8d5975"
 # 3.2 builds a flexible record's manifest metadata from its profile (hyrax-webapp's ~> 3.1 locks 3.1.1)
-override_gem "iiif_print", "~> 3.3.0"
+override_gem "iiif_print", "3.3.0"
 override_gem "rails", ">= 7.2.3.2"
