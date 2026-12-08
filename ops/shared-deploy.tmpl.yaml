@@ -141,8 +141,9 @@ extraEnvVars: |-
     value: $GOOGLE_ANALYTICS_ID
   - name: GOOGLE_ANALYTICS_PROPERTY_ID
     value: "$GOOGLE_ANALYTICS_PROPERTY_ID"
+  # Store the service account key base64-encoded (Hyrax decodes it): raw JSON breaks this YAML and config/analytics.yml.
   - name: GOOGLE_ACCOUNT_JSON
-    value: $GOOGLE_ACCOUNT_JSON
+    value: '$GOOGLE_ACCOUNT_JSON'
   {{- with .Values.knapsack.goodJobMaxThreads }}
   - name: GOOD_JOB_MAX_THREADS
     value: {{ . | quote }}
