@@ -145,10 +145,10 @@ redis:
   master:
     resources:
       limits:
-        memory: "512Mi"
-        cpu: "100m"
+        memory: "2Gi"
+        cpu: "500m"
       requests:
-        memory: "256Mi"
+        memory: "512Mi"
         cpu: "20m"
 
 externalPostgresql:
