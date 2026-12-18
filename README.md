@@ -186,7 +186,8 @@ cut short leaves a contiguous surviving tail.
 
 To recover, delete any alias covering the collections, `DELETE` the phantoms, then `CREATE` each
 tenant collection under the name already in its `solr_endpoint.collection` with
-`collection.configName=hyku&numShards=1&replicationFactor=1`, restore the alias, and reindex:
+`collection.configName=$SOLR_CONFIGSET_NAME&numShards=1&replicationFactor=$SOLR_COLLECTION_REPLICAS`
+(both set in the web pod; production keeps 3 replicas, one per Solr node), restore the alias, and reindex:
 
 ```bash
 bundle exec rake index_admin_sets index_collections index_works index_file_sets
