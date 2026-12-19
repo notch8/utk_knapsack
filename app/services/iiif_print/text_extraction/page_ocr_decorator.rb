@@ -41,7 +41,7 @@ module IiifPrint
       end
 
       def run(*cmd)
-        output, status = Open3.capture2e(*cmd)
+        output, status = Open3.capture2e(*cmd.map(&:to_s))
         raise PreprocessError, "#{cmd.first(2).join(' ')} failed (#{status}): #{output.lines.last(3).join}" unless status.success?
       end
     end
