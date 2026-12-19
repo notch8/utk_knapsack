@@ -25,6 +25,10 @@ RSpec.describe IiifPrint::TextExtraction::PageOcrDecorator do
     expect(Dir.children(File.dirname(path))).to eq ['ocr-interim.tif']
   end
 
+  it 'accepts a Pathname, as Hyrax passes for a file on disk' do
+    expect(header(preprocessed_path(Pathname.new(jp2)))).to include('bands: 1', 'format: uchar')
+  end
+
   it 'writes 8 bits per pixel for a 16-bit color TIFF' do
     Dir.mktmpdir do |dir|
       tiff = File.join(dir, 'deep.tif')
