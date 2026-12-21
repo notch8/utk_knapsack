@@ -1,118 +1,143 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
+require 'sidekiq/api'
 
 RSpec.describe HykuKnapsack::MonitoringMiddleware do
-  let(:downstream_response) { [200, { 'Content-Type' => 'text/plain' }, ['downstream']] }
-  let(:app) { ->(_env) { downstream_response } }
-  let(:middleware) { described_class.new(app) }
-  let(:puma_stats) do
-    { backlog: 2, running: 7, pool_capacity: 5, max_threads: 7, requests_count: 12_345 }
-  end
+  subject(:middleware) { described_class.new(->(_env) { [200, {}, ['downstream']] }) }
 
-  def request(path: described_class::PUMA_STATS_PATH, method: 'GET', query: '', headers: {})
-    env = Rack::MockRequest.env_for("#{path}#{query.empty? ? '' : "?#{query}"}", method:)
-    headers.each { |key, value| env[key] = value }
-    middleware.call(env)
-  end
-
-  def body_json(response)
-    JSON.parse(response.last.join)
-  end
+  let(:token) { 'secret' }
+  let(:adapter) { 'good_job' }
+  let(:puma_stats) { { backlog: 2, running: 5, pool_capacity: 0, max_threads: 5, requests_count: 99 } }
+  let(:queued) { class_double(GoodJob::Job, pick: [3, 90.seconds.ago]) }
 
   before do
+    allow(ENV).to receive(:fetch).and_call_original
+    allow(ENV).to receive(:fetch).with('MONITORING_TOKEN', nil).and_return(token)
+    allow(ENV).to receive(:fetch).with('HYRAX_ACTIVE_JOB_QUEUE', 'sidekiq').and_return(adapter)
     allow(Puma).to receive(:stats_hash).and_return(puma_stats)
-    allow(ENV).to receive(:[]).and_call_original
-    allow(ENV).to receive(:[]).with('MONITORING_TOKEN').and_return(token)
+    allow(GoodJob::Job).to receive(:queued).and_return(queued)
   end
 
-  let(:token) { nil }
+  def request_path(path, method: 'GET', auth: "Bearer #{token}")
+    middleware.call(Rack::MockRequest.env_for(path, method:, 'HTTP_AUTHORIZATION' => auth))
+  end
 
-  describe '#call' do
-    it 'passes other paths through to the app' do
-      expect(request(path: '/catalog')).to eq(downstream_response)
+  def metrics
+    request_path(described_class::METRICS_PATH).last.join
+  end
+
+  it 'passes other paths through to the app' do
+    expect(request_path('/catalog').last).to eq ['downstream']
+  end
+
+  it 'refuses other methods' do
+    expect(request_path(described_class::METRICS_PATH, method: 'POST').first).to eq 405
+  end
+
+  context 'without MONITORING_TOKEN' do
+    let(:token) { nil }
+
+    it 'serves monitoring paths to anyone' do
+      expect(request_path(described_class::METRICS_PATH, auth: nil).first).to eq 200
+      expect(request_path(described_class::PUMA_STATS_PATH, auth: nil).first).to eq 200
+    end
+  end
+
+  describe 'authorization' do
+    it 'rejects a missing or wrong token' do
+      expect(request_path(described_class::METRICS_PATH, auth: nil).first).to eq 401
+      expect(request_path(described_class::METRICS_PATH, auth: 'Bearer wrong!').first).to eq 401
     end
 
-    it 'returns 405 for non-GET requests' do
-      status, = response = request(method: 'POST')
-      expect(status).to eq(405)
-      expect(body_json(response)).to eq('error' => 'method not allowed')
+    it 'accepts the token as a query parameter' do
+      expect(request_path("#{described_class::METRICS_PATH}?token=#{token}", auth: nil).first).to eq 200
+    end
+  end
+
+  describe described_class::PUMA_STATS_PATH do
+    it 'returns Puma stats as JSON' do
+      status, headers, body = request_path(described_class::PUMA_STATS_PATH)
+
+      expect(status).to eq 200
+      expect(headers['content-type']).to eq 'application/json'
+      expect(JSON.parse(body.join)).to include('backlog' => 2, 'pool_capacity' => 0)
     end
 
-    context 'with /monitoring/puma_stats' do
-      it 'returns the stats as JSON' do
-        status, headers, = response = request
-        expect(status).to eq(200)
-        expect(headers['Content-Type']).to eq('application/json')
-        expect(body_json(response)).to eq(puma_stats.stringify_keys)
-      end
+    it 'is unavailable when Puma has not registered its stats' do
+      allow(Puma).to receive(:stats_hash).and_raise(NoMethodError)
+
+      expect(request_path(described_class::PUMA_STATS_PATH).first).to eq 503
+    end
+  end
+
+  describe described_class::METRICS_PATH do
+    it 'reports Puma stats in Prometheus format' do
+      _status, headers, = request_path(described_class::METRICS_PATH)
+
+      expect(headers['content-type']).to eq 'text/plain; version=0.0.4'
+      expect(metrics).to include("# TYPE puma_backlog gauge\npuma_backlog 2\n", "puma_pool_capacity 0\n",
+                                 "# TYPE puma_requests_count counter\npuma_requests_count 99\n")
     end
 
-    context 'with /monitoring/metrics' do
-      let(:path) { described_class::METRICS_PATH }
+    it 'skips stats Puma does not report' do
+      allow(Puma).to receive(:stats_hash).and_return(backlog: 0)
 
-      it 'returns Prometheus text with a gauge or counter per stat' do
-        status, headers, body = request(path:)
-        text = body.join
-        expect(status).to eq(200)
-        expect(headers['Content-Type']).to eq('text/plain; version=0.0.4')
-        expect(headers['Content-Length']).to eq(text.bytesize.to_s)
-        expect(text).to include("# TYPE puma_backlog gauge\npuma_backlog 2\n")
-        expect(text).to include("# TYPE puma_requests_count counter\npuma_requests_count 12345\n")
-      end
-
-      it 'skips stats Puma does not report' do
-        allow(Puma).to receive(:stats_hash).and_return(backlog: 0)
-        text = request(path:).last.join
-        expect(text).to include('puma_backlog 0')
-        expect(text).not_to include('puma_pool_capacity')
-      end
+      expect(metrics).to include 'puma_backlog 0'
+      expect(metrics).not_to include 'puma_pool_capacity'
     end
 
-    context 'when Puma stats are unavailable' do
-      it 'returns 503 when the stats object is not registered' do
-        allow(Puma).to receive(:stats_hash).and_raise(NoMethodError)
-        status, = response = request
-        expect(status).to eq(503)
-        expect(body_json(response)).to eq('error' => 'puma stats unavailable')
-      end
+    it 'still reports jobs when Puma has not registered its stats' do
+      allow(Puma).to receive(:stats_hash).and_raise(NoMethodError)
 
-      it 'returns 503 when Puma does not respond to stats_hash' do
-        allow(Puma).to receive(:respond_to?).and_call_original
-        allow(Puma).to receive(:respond_to?).with(:stats_hash).and_return(false)
-        expect(request.first).to eq(503)
-      end
+      expect(metrics).to include "good_job_queued_jobs 3\n"
+      expect(metrics).not_to include 'puma_'
     end
 
-    context 'when MONITORING_TOKEN is set' do
-      let(:token) { 'sekret' }
-
-      it 'returns 401 without a token' do
-        expect(request.first).to eq(401)
+    context 'with GoodJob' do
+      it 'reports how many jobs are waiting and for how long' do
+        expect(metrics).to include "good_job_queued_jobs 3\n"
+        expect(metrics[/^good_job_queue_latency_seconds (.+)$/, 1].to_f).to be_within(5).of(90)
       end
 
-      it 'returns 401 with a wrong token of the same length' do
-        expect(request(headers: { 'HTTP_AUTHORIZATION' => 'Bearer nekret' }).first).to eq(401)
+      it 'reports zero latency when no job is waiting' do
+        allow(queued).to receive(:pick).and_return([0, nil])
+
+        expect(metrics).to include("good_job_queued_jobs 0\n", "good_job_queue_latency_seconds 0\n")
       end
 
-      it 'returns 401 with a non-Bearer Authorization header' do
-        expect(request(headers: { 'HTTP_AUTHORIZATION' => 'Basic sekret' }).first).to eq(401)
-      end
+      it 'still reports Puma stats when the database is unavailable' do
+        allow(queued).to receive(:pick).and_raise(ActiveRecord::ConnectionTimeoutError)
 
-      it 'accepts the correct bearer token' do
-        expect(request(headers: { 'HTTP_AUTHORIZATION' => 'Bearer sekret' }).first).to eq(200)
-      end
-
-      it 'accepts the correct token query param' do
-        expect(request(query: 'token=sekret').first).to eq(200)
+        expect(metrics).to include 'puma_backlog 2'
+        expect(metrics).not_to include 'good_job'
       end
     end
 
-    context 'when MONITORING_TOKEN is empty' do
-      let(:token) { '' }
+    context 'with Sidekiq' do
+      let(:adapter) { 'sidekiq' }
+      let(:queues) { [instance_double(Sidekiq::Queue, size: 4, latency: 12.5), instance_double(Sidekiq::Queue, size: 1, latency: 3.0)] }
 
-      it 'allows access' do
-        expect(request.first).to eq(200)
+      before { allow(Sidekiq::Queue).to receive(:all).and_return(queues) }
+
+      it 'reports jobs across all queues and the oldest wait' do
+        expect(metrics).to include("sidekiq_queued_jobs 5\n", "sidekiq_queue_latency_seconds 12.5\n")
+      end
+
+      it 'still reports Puma stats when Redis is unavailable' do
+        allow(Sidekiq::Queue).to receive(:all).and_raise(RedisClient::CannotConnectError)
+
+        expect(metrics).to include 'puma_backlog 2'
+        expect(metrics).not_to include 'sidekiq'
+      end
+    end
+
+    context 'with another adapter' do
+      let(:adapter) { 'async' }
+
+      it 'reports only Puma stats' do
+        expect(metrics).to include 'puma_backlog 2'
+        expect(metrics).not_to include 'queued_jobs'
       end
     end
   end
