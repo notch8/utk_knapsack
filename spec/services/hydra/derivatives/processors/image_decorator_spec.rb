@@ -18,15 +18,17 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     end
   end
 
-  def thumbnail_dimensions_for(path)
-    processor = Hydra::Derivatives::Processors::Image.new(path, thumbnail, output_file_service: output)
-    processor.extend(collect_garbage_before_resizing)
-    processor.process
-    MiniMagick::Image.read(written.string).dimensions
+  let(:thumbnail_dimensions_for) do
+    lambda do |path|
+      processor = Hydra::Derivatives::Processors::Image.new(path, thumbnail, output_file_service: output)
+      processor.extend(collect_garbage_before_resizing)
+      processor.process
+      MiniMagick::Image.read(written.string).dimensions
+    end
   end
 
   it 'makes a JP2 thumbnail at the configured size when garbage collection runs mid-conversion' do
-    width, height = thumbnail_dimensions_for(jp2)
+    width, height = thumbnail_dimensions_for.call(jp2)
 
     expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
   end
@@ -37,7 +39,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     before { allow(Open3).to receive(:capture2e).and_call_original }
 
     it 'decodes a reduced resolution level under the decoder limits' do
-      width, height = thumbnail_dimensions_for(jp2)
+      width, height = thumbnail_dimensions_for.call(jp2)
 
       expect(Open3).to have_received(:capture2e)
         .with('opj_decompress', '-i', jp2, '-o', kind_of(String), '-r', '2', **described_class::JP2_DECODER_LIMITS)
@@ -49,7 +51,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(["[ERROR] bad codestream\n", status])
       allow(MiniMagick::Image).to receive(:open).and_call_original
 
-      expect { thumbnail_dimensions_for(jp2) }.to raise_error(described_class::Jp2DecodeError, /bad codestream/)
+      expect { thumbnail_dimensions_for.call(jp2) }.to raise_error(described_class::Jp2DecodeError, /bad codestream/)
       expect(MiniMagick::Image).not_to have_received(:open).with(jp2)
     end
 
@@ -57,7 +59,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       dump = "x0=0, y0=0\nx1=0, y1=0\nnumresolutions=4\n"
       allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
 
-      width, height = thumbnail_dimensions_for(jp2)
+      width, height = thumbnail_dimensions_for.call(jp2)
 
       expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
       expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
@@ -96,7 +98,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     allow(Open3).to receive(:capture2e).and_call_original
     small = HykuKnapsack::Engine.root.join('spec', 'fixtures', 'images', 'page.jp2').to_s
 
-    thumbnail_dimensions_for(small)
+    thumbnail_dimensions_for.call(small)
 
     expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
   end
@@ -112,7 +114,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     end
 
     it 'shrinks a JP2 thumbnail on load instead of decoding it in full' do
-      width, height = thumbnail_dimensions_for(jp2)
+      width, height = thumbnail_dimensions_for.call(jp2)
 
       expect(Vips::Image).to have_received(:thumbnail).with(jp2, max_width, height: max_height)
       expect(Vips::Image).not_to have_received(:new_from_file)
@@ -120,7 +122,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     end
 
     it "loads a PDF thumbnail from the layer's page" do
-      thumbnail_dimensions_for(pdf)
+      thumbnail_dimensions_for.call(pdf)
 
       expect(Vips::Image).to have_received(:thumbnail).with("#{pdf}[page=0]", max_width, height: max_height)
     end
@@ -129,7 +131,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       let(:thumbnail) { { label: :access, format: 'jpg' } }
 
       it 'loads the image at full size' do
-        thumbnail_dimensions_for(jp2)
+        thumbnail_dimensions_for.call(jp2)
 
         expect(Vips::Image).to have_received(:new_from_file).with(jp2)
         expect(Vips::Image).not_to have_received(:thumbnail)
@@ -140,7 +142,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       let(:thumbnail) { { label: :thumbnail, format: 'jpg', size: '50x40>' } }
 
       it 'translates it into a libvips size' do
-        thumbnail_dimensions_for(jp2)
+        thumbnail_dimensions_for.call(jp2)
 
         expect(Vips::Image).to have_received(:thumbnail).with(jp2, 50, height: 40, size: :down)
       end
@@ -152,7 +154,7 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       tiff = File.join(dir, 'image.tif')
       MiniMagick::Tool::Convert.new { |convert| convert << jp2 << tiff }
 
-      width, height = thumbnail_dimensions_for(tiff)
+      width, height = thumbnail_dimensions_for.call(tiff)
 
       expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
     end
