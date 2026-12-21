@@ -61,7 +61,7 @@ module Hydra
         # Vips specifies PDF layers at load time.
         def vips_pdf_page
           layer = directives.fetch(:layer, false)
-          layer if layer && `vipsheader #{Shellwords.escape(source_path)}` =~ /pdfload/i
+          layer if layer && Vips::Image.new_from_file(source_path).get('vips-loader') == 'pdfload'
         end
 
         def selected_layers(image)
