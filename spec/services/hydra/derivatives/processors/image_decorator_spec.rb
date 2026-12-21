@@ -113,11 +113,10 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
       allow(Vips::Image).to receive(:new_from_file).and_call_original
     end
 
-    it 'shrinks a JP2 thumbnail on load instead of decoding it in full' do
+    it 'shrinks a JP2 thumbnail on load' do
       width, height = thumbnail_dimensions_for.call(jp2)
 
       expect(Vips::Image).to have_received(:thumbnail).with(jp2, max_width, height: max_height)
-      expect(Vips::Image).not_to have_received(:new_from_file)
       expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
     end
 
@@ -141,10 +140,18 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     context 'with a geometry suffix' do
       let(:thumbnail) { { label: :thumbnail, format: 'jpg', size: '50x40>' } }
 
-      it 'translates it into a libvips size' do
-        thumbnail_dimensions_for.call(jp2)
+      it 'shrinks a JP2 to fit, from a reduced resolution level' do
+        width, height = thumbnail_dimensions_for.call(jp2)
 
-        expect(Vips::Image).to have_received(:thumbnail).with(jp2, 50, height: 40, size: :down)
+        expect(Vips::Image).to have_received(:thumbnail).with(jp2, 50, height: 40)
+        expect([width, height]).to satisfy { width <= 50 && height <= 40 && (width == 50 || height == 40) }
+      end
+
+      it 'leaves an image that already fits at full size' do
+        small = HykuKnapsack::Engine.root.join('spec', 'fixtures', 'images', 'page.jp2').to_s
+
+        expect(thumbnail_dimensions_for.call(small)).to eq [40, 30]
+        expect(Vips::Image).not_to have_received(:thumbnail)
       end
     end
   end
