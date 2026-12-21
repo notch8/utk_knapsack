@@ -101,6 +101,52 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
     expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
   end
 
+  context 'with libvips as the image processor' do
+    let(:pdf) { HykuKnapsack::Engine.root.join('spec', 'fixtures', 'pdfs', 'portrait.pdf').to_s }
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with('IMAGE_PROCESSOR').and_return('libvips')
+      allow(Vips::Image).to receive(:thumbnail).and_call_original
+      allow(Vips::Image).to receive(:new_from_file).and_call_original
+    end
+
+    it 'shrinks a JP2 thumbnail on load instead of decoding it in full' do
+      width, height = thumbnail_dimensions_for(jp2)
+
+      expect(Vips::Image).to have_received(:thumbnail).with(jp2, max_width, height: max_height)
+      expect(Vips::Image).not_to have_received(:new_from_file)
+      expect([width, height]).to satisfy { width <= max_width && height <= max_height && (width == max_width || height == max_height) }
+    end
+
+    it "loads a PDF thumbnail from the layer's page" do
+      thumbnail_dimensions_for(pdf)
+
+      expect(Vips::Image).to have_received(:thumbnail).with("#{pdf}[page=0]", max_width, height: max_height)
+    end
+
+    context 'without a size' do
+      let(:thumbnail) { { label: :access, format: 'jpg' } }
+
+      it 'loads the image at full size' do
+        thumbnail_dimensions_for(jp2)
+
+        expect(Vips::Image).to have_received(:new_from_file).with(jp2)
+        expect(Vips::Image).not_to have_received(:thumbnail)
+      end
+    end
+
+    context 'with a geometry suffix' do
+      let(:thumbnail) { { label: :thumbnail, format: 'jpg', size: '50x40>' } }
+
+      it 'translates it into a libvips size' do
+        thumbnail_dimensions_for(jp2)
+
+        expect(Vips::Image).to have_received(:thumbnail).with(jp2, 50, height: 40, size: :down)
+      end
+    end
+  end
+
   it 'makes a TIFF thumbnail at the configured size when garbage collection runs mid-conversion' do
     Dir.mktmpdir do |dir|
       tiff = File.join(dir, 'image.tif')

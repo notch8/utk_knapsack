@@ -2,8 +2,8 @@
 
 require 'open3'
 
-# OVERRIDE Hydra::Derivatives 4.1.0 Hydra::Derivatives::Processors::Image#selected_layers, #load_image_transformer: keep the source image alive mid-conversion; open JP2s at a reduced resolution.
-#   Remove once samvera/hydra-derivatives#268 and samvera/hydra-derivatives#270 are released.
+# OVERRIDE Hydra::Derivatives 4.1.0 Processors::Image#selected_layers, #load_image_transformer, #create_resized_image_with_libvips: keeps the source alive; shrinks JP2s and libvips thumbnails on load.
+#   Remove once samvera/hydra-derivatives#268, samvera/hydra-derivatives#270 and samvera/hydra-derivatives#272 are released.
 module Hydra
   module Derivatives
     module Processors
@@ -34,7 +34,24 @@ module Hydra
           end
         end
 
+        # Vips::Image.thumbnail reads the file itself, so it can shrink on load, e.g. decode a JP2's reduced resolution.
+        def create_resized_image_with_libvips
+          return super unless size
+
+          width, height, option = size.match(/(\d+)x(\d+)(.)?/).captures
+          options = { height: height.to_i, size: { '>' => :down, '<' => :up, '!' => :force }[option] }.compact
+          page = vips_pdf_page
+          source = page ? "#{source_path}[page=#{page}]" : source_path
+          write_image_with_vips(Vips::Image.thumbnail(source, width.to_i, **options), directives)
+        end
+
         private
+
+        # Vips specifies PDF layers at load time.
+        def vips_pdf_page
+          layer = directives.fetch(:layer, false)
+          layer if layer && `vipsheader #{Shellwords.escape(source_path)}` =~ /pdfload/i
+        end
 
         def selected_layers(image)
           @source_image = image
