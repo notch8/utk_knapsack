@@ -185,6 +185,8 @@ extraEnvVars: |-
     value: "true"
   - name: HYRAX_VALKYRIE
     value: "true"
+  - name: IMAGE_PROCESSOR
+    value: libvips
   - name: IN_DOCKER
     value: "true"
   - name: INITIAL_ADMIN_EMAIL
