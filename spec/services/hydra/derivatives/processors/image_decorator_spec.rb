@@ -106,6 +106,15 @@ RSpec.describe Hydra::Derivatives::Processors::ImageDecorator do
   context 'with libvips as the image processor' do
     let(:pdf) { HykuKnapsack::Engine.root.join('spec', 'fixtures', 'pdfs', 'portrait.pdf').to_s }
 
+    # libvips 8.14 can't reopen a cached JP2 whose tiles are larger than the image, like page.jp2.
+    around do |example|
+      cache_max = Vips.cache_max
+      Vips.cache_set_max(0)
+      example.run
+    ensure
+      Vips.cache_set_max(cache_max)
+    end
+
     before do
       allow(ENV).to receive(:[]).and_call_original
       allow(ENV).to receive(:[]).with('IMAGE_PROCESSOR').and_return('libvips')
