@@ -36,7 +36,7 @@ module Hydra
 
         # Vips::Image.thumbnail reads the file itself, so it can shrink on load, e.g. decode a JP2's reduced resolution.
         def create_resized_image_with_libvips
-          return super unless size
+          return create_image unless size
 
           width, height, option = size.match(/(\d+)x(\d+)(.)?/).captures.then { |w, h, o| [w.to_i, h.to_i, o] }
           page = vips_pdf_page
