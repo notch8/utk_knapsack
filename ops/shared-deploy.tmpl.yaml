@@ -709,9 +709,9 @@ nginx:
     proxy_cache_path /tmp/iiif_auth_cache levels=1:2 keys_zone=iiif_auth_cache:1m max_size=10m inactive=2m use_temp_path=off;
 
     # A plain image request shares its file set's decision; any other URI gets its own.
-    # Keep in sync with HykuKnapsack::IiifController::IMAGE_REQUEST.
+    # HykuKnapsack::IiifController must accept every URL matched here, or one refusal is cached for the whole file set.
     map ${DOLLAR}request_uri ${DOLLAR}iiif_auth_fileset_id {
-        "~*^/iiif/2/(?<fsid>[\w-]+)(?:%2F|/)[\w-]+(?:(?:%2F|/)v-\d+)?/(?:info\.json|(?:(?!\.)[\w.,:!^-]+/){3}(?!\.)[\w.,:!^-]+)${DOLLAR}"  ${DOLLAR}fsid;
+        "~^/iiif/2/(?<fsid>[\w-]+)(?:%2[Ff]|/)[\w-]+(?:/info\.json|(?:/[\w,:!^-][\w.,:!^-]*){4})${DOLLAR}"  ${DOLLAR}fsid;
         default                        ${DOLLAR}request_uri;
     }
 

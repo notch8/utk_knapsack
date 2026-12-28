@@ -29,11 +29,27 @@ RSpec.describe 'IIIF access checks', type: :request, clean: true, multitenant: t
     response.status
   end
 
+  # Whether nginx reuses one cached decision for this URL and the rest of its file set.
+  def shared_by_nginx?(uri)
+    template = HykuKnapsack::Engine.root.join('ops', 'shared-deploy.tmpl.yaml').read
+    pattern = template[/iiif_auth_fileset_id \{\s+"~([^"]+)"/, 1]
+    Regexp.new(pattern.gsub('${DOLLAR}', '$')).match?(uri)
+  end
+
   context 'with a public file set' do
     it 'allows tiles and info.json, with encoded or plain slashes', :aggregate_failures do
-      ['%2F', '/'].product([tile, 'info.json', '0%2C0%2C512%2C512/512%2C/0/default.jpg']).each do |slash, request|
+      ['%2F', '%2f', '/'].product([tile, 'info.json', 'full/max/!90/native.tif', 'junk/x/0/y.z']).each do |slash, request|
         uri = "/iiif/2/#{file_set.id}#{slash}file-1/#{request}"
         expect(check(uri)).to eq(200), uri.inspect
+        expect(shared_by_nginx?(uri)).to be(true), uri.inspect
+      end
+    end
+
+    it 'allows encoded punctuation and query strings, which nginx does not share', :aggregate_failures do
+      ['0%2C0%2C512%2C512/512%2C/0/default.jpg', '0%2c0%2c512%2c512/512%2c/0/default.jpg', "#{tile}?x=1"].each do |request|
+        uri = "/iiif/2/#{file_set.id}%2Ffile-1/#{request}"
+        expect(check(uri)).to eq(200), uri.inspect
+        expect(shared_by_nginx?(uri)).to be(false), uri.inspect
       end
     end
 
@@ -45,7 +61,12 @@ RSpec.describe 'IIIF access checks', type: :request, clean: true, multitenant: t
        "/iiif/2/#{file_set.id}%252Ffile-1/#{tile}",
        "/iiif/2/#{file_set.id}/#{tile}",
        "/iiif/3/#{file_set.id}%2Ffile-1/#{tile}",
-       ''].each { |uri| expect(check(uri)).to eq(401), uri.inspect }
+       "/iiif/2/#{file_set.id}%2Ffile-1/../other/0/default.jpg",
+       "/iiif/2/#{file_set.id}%2Ffile-1/v-1/#{tile}",
+       ''].each do |uri|
+        expect(check(uri)).to eq(401), uri.inspect
+        expect(shared_by_nginx?(uri)).to be(false), uri.inspect
+      end
     end
   end
 
