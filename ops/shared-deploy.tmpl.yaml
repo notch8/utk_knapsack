@@ -707,11 +707,10 @@ nginx:
     # so a cached "allowed" answer can never be served to a different, unauthorized visitor.
     proxy_cache_path /tmp/iiif_auth_cache levels=1:2 keys_zone=iiif_auth_cache:1m max_size=10m inactive=2m use_temp_path=off;
 
-    # Extracts the file-set id the same way HykuKnapsack::IiifController#file_set_id_for does --
-    # keep these regexes in sync. Falls back to the full request URI (no cross-tile cache sharing)
-    # if the path doesn't match, so an unexpected URL shape degrades to no caching, not a bad hit.
+    # Takes the same file-set id as HykuKnapsack::IiifController#file_set_id_for -- keep them in sync.
+    # Any other URI, including one with `..` or a later escape, is keyed whole so it never shares a decision.
     map ${DOLLAR}request_uri ${DOLLAR}iiif_auth_fileset_id {
-        "~^/iiif/2/(?<fsid>[\w-]+)/"  ${DOLLAR}fsid;
+        "~^/iiif/2/(?<fsid>[\w-]+)(?:%2[Ff]|/)[\w-]+/(?!.*(?:\.\.|%))"  ${DOLLAR}fsid;
         default                        ${DOLLAR}request_uri;
     }
 
