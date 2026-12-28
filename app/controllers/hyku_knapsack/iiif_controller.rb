@@ -4,35 +4,24 @@ module HykuKnapsack
   # Inherits ::ApplicationController (not HykuKnapsack::ApplicationController, a blank
   # ActionController::Base shell) for current_ability and the tenant auth_if_needed gate.
   class IiifController < ::ApplicationController
-    rescue_from ActionController::BadRequest, with: :render_bad_request
+    PARAMETER = /(?!\.)(?:[\w.,:!^-]|%(?:21|2C|3A|5E))+/
+
+    # <file set id>/<file id>, plus /v-<timestamp> if versioned, then info.json or the four IIIF parameters.
+    # Keep in sync with the iiif_auth_fileset_id map in ops/shared-deploy.tmpl.yaml.
+    IMAGE_REQUEST = %r{\A/iiif/2/(?<file_set_id>[\w-]+)(?:%2F|/)[\w-]+(?:(?:%2F|/)v-\d+)?/
+                       (?:info\.json|#{PARAMETER}/#{PARAMETER}/#{PARAMETER}/#{PARAMETER})(?:\?.*)?\z}ix
 
     def show
-      raise ActionController::BadRequest, 'Missing X-Origin-URI header' if origin_uri.blank?
-      if HykuKnapsack::IiifAuthorizationService.new(self).can?(:show, file_set_id_for(origin_uri))
-        render plain: 'success', status: :ok
-      else
-        render plain: 'unauthorized', status: :unauthorized
-      end
+      allowed = file_set_id && HykuKnapsack::IiifAuthorizationService.new(self).can?(:show, file_set_id)
+      head(allowed ? :ok : :unauthorized)
+    rescue Blacklight::Exceptions::RecordNotFound
+      head :unauthorized
     end
 
     private
 
-    def origin_uri
-      request.headers['X-Origin-URI']
-    end
-
-    def file_set_id_for(source_uri)
-      uri = CGI.unescape(source_uri)
-      # Must pick the same file-set id as the $iiif_auth_fileset_id map in ops/shared-deploy.tmpl.yaml.
-      match = uri.match(%r{\A/iiif/2/([\w-]+)/})
-      raise ActionController::BadRequest, 'Malformed X-Origin-URI header' if match.nil?
-
-      match[1]
-    end
-
-    def render_bad_request(exception)
-      Rails.logger.warn("Bad request in IiifController: #{exception.message}")
-      render json: { error: 'bad-request' }, status: :bad_request
+    def file_set_id
+      IMAGE_REQUEST.match(request.headers['X-Origin-URI'].to_s)&.[](:file_set_id)
     end
   end
 end
