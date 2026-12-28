@@ -21,7 +21,10 @@ module HykuKnapsack
     private
 
     def file_set_id
-      IMAGE_REQUEST.match(request.headers['X-Origin-URI'].to_s)&.[](:file_set_id)
+      uri = request.headers['X-Origin-URI'].to_s
+      match = IMAGE_REQUEST.match(uri)
+      Rails.logger.warn("Not a IIIF image request: #{uri.inspect}") unless match
+      match&.[](:file_set_id)
     end
   end
 end
