@@ -49,6 +49,12 @@ RSpec.describe 'IIIF access checks', type: :request, clean: true, multitenant: t
     end
   end
 
+  it 'logs a request it cannot parse' do
+    allow(Rails.logger).to receive(:warn)
+    check('/iiif/2/nope')
+    expect(Rails.logger).to have_received(:warn).with('Not a IIIF image request: "/iiif/2/nope"').once
+  end
+
   it 'denies a file set that does not exist' do
     expect(check("/iiif/2/missing%2Ffile-1/#{tile}")).to eq 401
   end
