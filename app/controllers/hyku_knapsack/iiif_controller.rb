@@ -23,9 +23,7 @@ module HykuKnapsack
 
     def file_set_id_for(source_uri)
       uri = CGI.unescape(source_uri)
-      # If you change this match algorithm you should also change the match algorithm in the deploy templates
-      # for the nginx iiif_auth cache, in ops/dev-deploy.tmpl.yaml and ops/staging-deploy.tmpl.yaml
-      # currently starts with: map ${DOLLAR}request_uri ${DOLLAR}iiif_auth_fileset_id [...]
+      # Must pick the same file-set id as the $iiif_auth_fileset_id map in ops/shared-deploy.tmpl.yaml.
       match = uri.match(%r{\A/iiif/2/([\w-]+)/})
       raise ActionController::BadRequest, 'Malformed X-Origin-URI header' if match.nil?
 
