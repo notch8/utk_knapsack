@@ -707,10 +707,10 @@ nginx:
     # so a cached "allowed" answer can never be served to a different, unauthorized visitor.
     proxy_cache_path /tmp/iiif_auth_cache levels=1:2 keys_zone=iiif_auth_cache:1m max_size=10m inactive=2m use_temp_path=off;
 
-    # Takes the same file-set id as HykuKnapsack::IiifController#file_set_id_for -- keep them in sync.
-    # Any other URI, including one with `..` or a later escape, is keyed whole so it never shares a decision.
+    # A plain image request shares its file set's decision; any other URI gets its own.
+    # HykuKnapsack::IiifController must accept every URL matched here, or one refusal is cached for the whole file set.
     map ${DOLLAR}request_uri ${DOLLAR}iiif_auth_fileset_id {
-        "~^/iiif/2/(?<fsid>[\w-]+)(?:%2[Ff]|/)[\w-]+/(?!.*(?:\.\.|%))"  ${DOLLAR}fsid;
+        "~^/iiif/2/(?<fsid>[\w-]+)(?:%2[Ff]|/)[\w-]+(?:/info\.json|(?:/[\w,:!^-][\w.,:!^-]*){4})${DOLLAR}"  ${DOLLAR}fsid;
         default                        ${DOLLAR}request_uri;
     }
 
@@ -760,10 +760,16 @@ nginx:
 
         proxy_ssl_server_name  on;
         proxy_ssl_name         {{ .Values.knapsack.iiifHost }};
+        # The image server gets only the headers set here.
+        proxy_pass_request_headers off;
         proxy_set_header       Host             {{ .Values.knapsack.iiifHost }};
+        proxy_set_header       Origin           ${DOLLAR}http_origin;
+        proxy_set_header       If-None-Match    ${DOLLAR}http_if_none_match;
+        proxy_set_header       If-Modified-Since ${DOLLAR}http_if_modified_since;
         proxy_set_header       X-Real-IP        ${DOLLAR}remote_addr;
         proxy_set_header       X-Forwarded-For  ${DOLLAR}proxy_add_x_forwarded_for;
         proxy_set_header       X-Forwarded-Host ${DOLLAR}host;
+        proxy_set_header       X-Forwarded-Port 443;
         proxy_set_header       X-Forwarded-Proto https;
         proxy_set_header       X-Origin-Verify  ${DOLLAR}iiif_origin_verify_secret;
         proxy_pass ${DOLLAR}image_internal;
